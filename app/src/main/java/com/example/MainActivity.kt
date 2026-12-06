@@ -1,0 +1,1009 @@
+package com.example
+
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.Alignment
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.launch
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.example.ads.GoogleAdMobManager
+import com.example.billing.GooglePlayBillingManager
+import com.example.companion.GamingCompanionNotifier
+import com.example.companion.GamingCompanionPreferences
+import com.example.companion.GamingCompanionScheduler
+import com.example.data.*
+import com.example.service.GamingOverlayService
+import com.example.ui.components.GamingSidebarContainer
+import com.example.ui.components.ZeroXBottomNavItem
+import com.example.ui.components.ZeroXPremiumBottomBar
+import com.example.ui.components.rememberReducedMotionEnabled
+import com.example.ui.screens.*
+import com.example.ui.theme.*
+import com.example.viewmodel.GameBoostViewModel
+
+sealed class Screen(
+    val route: String,
+    val title: String,
+    val icon: ImageVector,
+    val selectedIcon: ImageVector = icon
+) {
+    object Dashboard : Screen("dashboard", "Home", Icons.Outlined.Home, Icons.Filled.Home)
+    object Profiles : Screen("space", "Games", Icons.Outlined.SportsEsports, Icons.Filled.SportsEsports)
+    object Tools : Screen("tools", "Tools", Icons.Outlined.Build, Icons.Filled.Build)
+    object Reports : Screen("reports", "Reports", Icons.Outlined.Assessment, Icons.Filled.Assessment)
+    object Premium : Screen("premium", "Pro", Icons.Outlined.Stars, Icons.Filled.Stars)
+    object Settings : Screen("settings", "Settings", Icons.Outlined.Settings, Icons.Filled.Settings)
+
+    // Sub-screens launched from Tools hub, Dashboard, Settings, or Overlay Sidebar
+    object Scan : Screen("scan", "Scanner", Icons.Default.Security)
+    object Network : Screen("network", "Network", Icons.Default.Wifi)
+    object Aim : Screen("aim", "Aim Lab", Icons.Default.GpsFixed)
+    object BenchmarkLab : Screen("lab", "Lab", Icons.Default.Speed)
+    object DeviceControl : Screen("device_control", "Control Engine", Icons.Default.Tune)
+    object SmartGaming : Screen("smart_gaming", "Smart Gaming", Icons.Default.Gamepad)
+    object PermissionCenter : Screen("permission_center", "Permissions", Icons.Default.Security)
+    object GamingSession : Screen("gaming_session", "Session", Icons.Default.FlashOn)
+    object About : Screen("about", "About", Icons.Default.Info)
+    object HelpFaq : Screen("help_faq", "Help", Icons.AutoMirrored.Filled.HelpOutline)
+    object Profile : Screen("profile", "Profile", Icons.Default.Person)
+}
+
+class MainActivity : ComponentActivity() {
+    private val pendingRouteState = mutableStateOf<String?>(null)
+    private val pendingAimTabState = mutableIntStateOf(0)
+    private val pendingCompanionAckState = mutableStateOf(false)
+
+    private fun handleDeepLinkIntent(intent: Intent?) {
+        val target = intent?.getStringExtra(GamingOverlayService.EXTRA_TARGET_ROUTE)
+        if (!target.isNullOrBlank()) {
+            pendingAimTabState.intValue = intent.getIntExtra(GamingOverlayService.EXTRA_AIM_TAB, 0)
+            pendingRouteState.value = target
+            intent.removeExtra(GamingOverlayService.EXTRA_TARGET_ROUTE)
+        }
+        if (intent?.getBooleanExtra(GamingCompanionNotifier.EXTRA_COMPANION_OPENED, false) == true) {
+            pendingCompanionAckState.value = true
+            intent.removeExtra(GamingCompanionNotifier.EXTRA_COMPANION_OPENED)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleDeepLinkIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        lifecycleScope.launch {
+            val before = GamingCompanionPreferences.getSettings(applicationContext)
+            val companion = if (before.awaitingInteractionAck || before.ignoredStreakCount > 0) {
+                GamingCompanionPreferences.recordUserInteraction(applicationContext)
+            } else {
+                before
+            }
+            GamingCompanionScheduler.syncAllSchedules(applicationContext, companion)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        handleDeepLinkIntent(intent)
+        setContent {
+            GameBoostTheme {
+                val viewModel: GameBoostViewModel = viewModel()
+                val navController = rememberNavController()
+
+                val lifecycleOwner = LocalLifecycleOwner.current
+                val pendingRoute by pendingRouteState
+                val pendingAimTab by pendingAimTabState
+                var showSplash by rememberSaveable {
+                    mutableStateOf(!isRunningUnderRobolectric() && pendingRouteState.value == null)
+                }
+                var isOnboardingCompleted by remember {
+                    mutableStateOf(OnboardingPreferences.isCompleted(applicationContext))
+                }
+
+                LaunchedEffect(Unit) {
+                    GooglePlayBillingManager.initialize(applicationContext)
+                    GoogleAdMobManager.startConsentAndSdkFlow(this@MainActivity)
+                    GamingCompanionNotifier.ensureNotificationChannels(applicationContext)
+                    val companionSettings = GamingCompanionPreferences.getSettings(applicationContext)
+                    GamingCompanionScheduler.syncAllSchedules(applicationContext, companionSettings)
+                    viewModel.refreshStats(applicationContext)
+                    viewModel.syncInstalledGameStatuses(applicationContext)
+                    viewModel.refreshDeviceControlData(applicationContext)
+                }
+
+                val pendingCompanionAck by pendingCompanionAckState
+                LaunchedEffect(pendingCompanionAck) {
+                    if (pendingCompanionAck) {
+                        pendingCompanionAckState.value = false
+                        GamingCompanionPreferences.recordUserInteraction(applicationContext)
+                    }
+                }
+
+                LaunchedEffect(pendingRoute, isOnboardingCompleted) {
+                    if (pendingRoute != null && showSplash) {
+                        showSplash = false
+                    }
+                    if (!isOnboardingCompleted) return@LaunchedEffect
+                    val target = pendingRoute ?: return@LaunchedEffect
+                    val destination = when (target) {
+                        GamingOverlayService.ROUTE_NETWORK -> Screen.Network.route
+                        GamingOverlayService.ROUTE_AIM -> Screen.Aim.route
+                        else -> target
+                    }
+                    navController.navigate(destination) {
+                        launchSingleTop = true
+                    }
+                    pendingRouteState.value = null
+                }
+
+                DisposableEffect(lifecycleOwner) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        when (event) {
+                            Lifecycle.Event.ON_RESUME -> {
+                                GamingOverlayService.setAppForeground(true)
+                                GooglePlayBillingManager.onAppForegrounded()
+                                viewModel.refreshStats(applicationContext)
+                                viewModel.refreshDeviceControlData(applicationContext)
+                                viewModel.checkPendingRecoveryOnResume(applicationContext)
+                                val online = GoogleAdMobManager.refreshNetworkStatus(applicationContext)
+                                if (online && !GoogleAdMobManager.adState.value.canRequestAds) {
+                                    GoogleAdMobManager.startConsentAndSdkFlow(this@MainActivity)
+                                }
+                                if (GamingOverlayService.consumePendingAimTrainerOnReturn()) {
+                                    pendingAimTabState.intValue = GamingOverlayService.AIM_TAB_TRAINER
+                                    pendingRouteState.value = GamingOverlayService.ROUTE_AIM
+                                }
+                            }
+                            Lifecycle.Event.ON_PAUSE -> {
+                                GamingOverlayService.setAppForeground(false)
+                                viewModel.stopSmartAimSensors()
+                                viewModel.releaseTransientUiCaches()
+                            }
+                            else -> {}
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose {
+                        GamingOverlayService.setAppForeground(false)
+                        viewModel.stopSmartAimSensors()
+                        lifecycleOwner.lifecycle.removeObserver(observer)
+                    }
+                }
+
+                // Clean 5-item bottom bar: Home, Games, Tools, Reports, Settings (Pro accessible from Home, Tools & Settings)
+                val bottomBarItems = listOf(
+                    Screen.Dashboard,
+                    Screen.Profiles,
+                    Screen.Tools,
+                    Screen.Reports,
+                    Screen.Settings
+                )
+
+                var isSidebarOpen by remember { mutableStateOf(false) }
+                val deviceStats by viewModel.deviceStats.collectAsStateWithLifecycle()
+                val networkStats by viewModel.networkStats.collectAsStateWithLifecycle()
+                val gameProfiles by viewModel.gameProfiles.collectAsStateWithLifecycle()
+                val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
+                val isLoadingApps by viewModel.isLoadingApps.collectAsStateWithLifecycle()
+                val savedProfiles by viewModel.savedProfiles.collectAsStateWithLifecycle()
+                val calibrationHistory by viewModel.calibrationHistory.collectAsStateWithLifecycle()
+                val trainingHistory by viewModel.trainingHistory.collectAsStateWithLifecycle()
+                val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
+                val diagnosticResults by viewModel.diagnosticResults.collectAsStateWithLifecycle()
+                val bottleneckAnalysis by viewModel.bottleneckAnalysis.collectAsStateWithLifecycle()
+                val preGameChecklist by viewModel.preGameChecklist.collectAsStateWithLifecycle()
+                val isBenchmarking by viewModel.isBenchmarking.collectAsStateWithLifecycle()
+                val benchmarkSeconds by viewModel.benchmarkSeconds.collectAsStateWithLifecycle()
+                val isSpeedTesting by viewModel.isSpeedTesting.collectAsStateWithLifecycle()
+                val speedTestProgress by viewModel.speedTestProgress.collectAsStateWithLifecycle()
+                val networkHistory by viewModel.networkHistory.collectAsStateWithLifecycle()
+                val benchmarkSessions by viewModel.benchmarkSessions.collectAsStateWithLifecycle()
+                val benchmarkLabResults by viewModel.benchmarkLabResults.collectAsStateWithLifecycle()
+                val isLabRunning by viewModel.isLabRunning.collectAsStateWithLifecycle()
+                val labProgress by viewModel.labProgress.collectAsStateWithLifecycle()
+                val activeLabWorkload by viewModel.activeLabWorkload.collectAsStateWithLifecycle()
+                val labTelemetryTemp by viewModel.labTelemetryTemp.collectAsStateWithLifecycle()
+                val labTelemetryThermal by viewModel.labTelemetryThermal.collectAsStateWithLifecycle()
+                val storageData by viewModel.storageData.collectAsStateWithLifecycle()
+                val displayData by viewModel.displayData.collectAsStateWithLifecycle()
+                val batteryData by viewModel.batteryData.collectAsStateWithLifecycle()
+                val systemData by viewModel.systemData.collectAsStateWithLifecycle()
+                val diagnosticReport by viewModel.diagnosticReport.collectAsStateWithLifecycle()
+                val edgeResponseState by viewModel.edgeResponseState.collectAsStateWithLifecycle()
+                val lastSwipeResult by viewModel.lastSwipeResult.collectAsStateWithLifecycle()
+                val activeRecommendations by viewModel.activeRecommendations.collectAsStateWithLifecycle()
+                val deviceCapabilities by viewModel.deviceCapabilities.collectAsStateWithLifecycle()
+                val currentControlState by viewModel.currentControlState.collectAsStateWithLifecycle()
+                val savedSystemState by viewModel.savedSystemState.collectAsStateWithLifecycle()
+                val profileApplyMessage by viewModel.profileApplyMessage.collectAsStateWithLifecycle()
+                val smartAimControlState by viewModel.smartAimControlState.collectAsStateWithLifecycle()
+                val gyroscopeState by viewModel.gyroscopeState.collectAsStateWithLifecycle()
+                val aimDeviceSpecs by viewModel.aimDeviceSpecs.collectAsStateWithLifecycle()
+                val autopilotState by viewModel.autopilotState.collectAsStateWithLifecycle()
+                val backgroundApps by viewModel.backgroundApps.collectAsStateWithLifecycle()
+                val protectionStatus by viewModel.protectionStatus.collectAsStateWithLifecycle()
+                val cpuTelemetry by viewModel.cpuTelemetry.collectAsStateWithLifecycle()
+                val deviceHealthReport by viewModel.deviceHealthReport.collectAsStateWithLifecycle()
+                val overlayConfig by viewModel.overlayConfig.collectAsStateWithLifecycle()
+                val sessionLaunchPrompt by viewModel.sessionLaunchPrompt.collectAsStateWithLifecycle()
+                val pendingRecoveryState by viewModel.pendingRecoveryState.collectAsStateWithLifecycle()
+                val isNoHudSessionActive by viewModel.isNoHudSessionActive.collectAsStateWithLifecycle()
+                val entitlement by MembershipManager.entitlement.collectAsStateWithLifecycle()
+
+                LaunchedEffect(Unit) {
+                    viewModel.refreshUsageAccessStatus(applicationContext)
+                    viewModel.checkPendingRecoveryOnResume(applicationContext)
+                }
+
+                LaunchedEffect(isBenchmarking, autopilotState.isSessionActive, isLabRunning) {
+                    DeviceControlEngine.applySustainedPerformanceMode(
+                        this@MainActivity,
+                        isBenchmarking || autopilotState.isSessionActive || isLabRunning
+                    )
+                }
+
+                val activeProfileShort = when (autopilotState.activeProfile) {
+                    ProfileType.SMOOTHNESS_FOCUS -> "Stability"
+                    ProfileType.BATTERY_FRIENDLY -> "Battery"
+                    ProfileType.BALANCED -> "Balanced"
+                }
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (!isOnboardingCompleted) {
+                        PermissionSetupScreen(
+                            onFinishSetup = {
+                                isOnboardingCompleted = true
+                            },
+                            isOnboardingMode = true
+                        )
+                    } else {
+                        GamingSidebarContainer(
+                            isOpen = isSidebarOpen,
+                            onOpen = { isSidebarOpen = true },
+                            onClose = { isSidebarOpen = false },
+                            deviceStats = deviceStats,
+                            networkStats = networkStats,
+                            overlayConfig = overlayConfig,
+                            autopilotStatusLabel = when {
+                                autopilotState.isSessionActive -> "Profile: ${autopilotState.activeProfile.displayName}"
+                                autopilotState.isAutopilotEnabled -> "Profile Armed"
+                                else -> "Manual Control"
+                            },
+                            targetGameTitle = autopilotState.targetGameTitle,
+                            activeProfileLabel = activeProfileShort,
+                            protectionAlertHeadline = if (protectionStatus.overallSeverity != ProtectionSeverity.SAFE) protectionStatus.headline else null,
+                            onSelectProfile = { mode ->
+                                val target = when (mode) {
+                                    "Stability" -> ProfileType.SMOOTHNESS_FOCUS
+                                    "Battery" -> ProfileType.BATTERY_FRIENDLY
+                                    else -> ProfileType.BALANCED
+                                }
+                                viewModel.setAutopilotProfile(target)
+                            },
+                            onRefreshPing = { viewModel.testNetworkPing() },
+                            onOpenNetworkTools = {
+                                isSidebarOpen = false
+                                navController.navigate(Screen.Network.route) { launchSingleTop = true }
+                            },
+                            onOpenSensitivityCalc = {
+                                isSidebarOpen = false
+                                pendingAimTabState.intValue = GamingOverlayService.AIM_TAB_CALCULATOR
+                                navController.navigate(Screen.Aim.route) { launchSingleTop = true }
+                            },
+                            onRequestAimTrainer = {
+                                isSidebarOpen = false
+                                pendingAimTabState.intValue = GamingOverlayService.AIM_TAB_TRAINER
+                                navController.navigate(Screen.Aim.route) { launchSingleTop = true }
+                            },
+                            onPersistAppearance = { accent, opacity, compact ->
+                                viewModel.updateOverlayConfig(applicationContext) {
+                                    it.copy(accentTheme = accent, panelOpacity = opacity, defaultCompactMode = compact)
+                                }
+                            },
+                            onUpdateOverlayConfig = { transform ->
+                                viewModel.updateOverlayConfig(applicationContext, transform)
+                            }
+                        ) {
+                            val navBackStackEntry by navController.currentBackStackEntryAsState()
+                            val currentRoute = navBackStackEntry?.destination?.route
+
+                            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                                val useNavRail = maxWidth >= 600.dp
+
+                                Scaffold(
+                                    modifier = Modifier.fillMaxSize(),
+                                    containerColor = CanvasMidnight,
+                                    bottomBar = {
+                                        if (!useNavRail) {
+                                            val navLeftItems = remember {
+                                                listOf(
+                                                    ZeroXBottomNavItem(
+                                                        route = Screen.Dashboard.route,
+                                                        label = "Home",
+                                                        icon = Screen.Dashboard.icon,
+                                                        selectedIcon = Screen.Dashboard.selectedIcon
+                                                    ),
+                                                    ZeroXBottomNavItem(
+                                                        route = Screen.Profiles.route,
+                                                        label = "Games",
+                                                        icon = Screen.Profiles.icon,
+                                                        selectedIcon = Screen.Profiles.selectedIcon
+                                                    )
+                                                )
+                                            }
+                                            val navCenterItem = remember {
+                                                ZeroXBottomNavItem(
+                                                    route = Screen.Tools.route,
+                                                    label = "Boost Center",
+                                                    icon = Screen.Tools.icon,
+                                                    selectedIcon = Screen.Tools.selectedIcon
+                                                )
+                                            }
+                                            val navRightItems = remember {
+                                                listOf(
+                                                    ZeroXBottomNavItem(
+                                                        route = Screen.Reports.route,
+                                                        label = "Stats",
+                                                        icon = Icons.Outlined.BarChart,
+                                                        selectedIcon = Icons.Filled.BarChart
+                                                    ),
+                                                    ZeroXBottomNavItem(
+                                                        route = Screen.Settings.route,
+                                                        label = "Settings",
+                                                        icon = Screen.Settings.icon,
+                                                        selectedIcon = Screen.Settings.selectedIcon
+                                                    )
+                                                )
+                                            }
+                                            ZeroXPremiumBottomBar(
+                                                leftItems = navLeftItems,
+                                                centerItem = navCenterItem,
+                                                rightItems = navRightItems,
+                                                currentRoute = currentRoute,
+                                                onSelectRoute = { targetRoute ->
+                                                    if (currentRoute != targetRoute) {
+                                                        navController.navigate(targetRoute) {
+                                                            popUpTo(navController.graph.findStartDestination().id) {
+                                                                saveState = true
+                                                            }
+                                                            launchSingleTop = true
+                                                            restoreState = true
+                                                        }
+                                                    }
+                                                }
+                                            )
+                                        }
+                                    }
+                                ) { innerPadding ->
+                                    val reducedMotion = rememberReducedMotionEnabled()
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(CanvasMidnight)
+                                            .padding(innerPadding)
+                                    ) {
+                                        if (useNavRail) {
+                                            NavigationRail(
+                                                containerColor = CanvasMidnightDeep,
+                                                contentColor = ZeroXAccentBright
+                                            ) {
+                                                bottomBarItems.forEach { screen ->
+                                                    val isSelected = currentRoute == screen.route
+                                                    NavigationRailItem(
+                                                        modifier = Modifier.testTag("nav_tab_${screen.route}"),
+                                                        icon = {
+                                                            Icon(
+                                                                imageVector = if (isSelected) screen.selectedIcon else screen.icon,
+                                                                contentDescription = screen.title
+                                                            )
+                                                        },
+                                                        label = {
+                                                            Text(
+                                                                text = screen.title,
+                                                                fontSize = 10.5.sp,
+                                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                                maxLines = 1
+                                                            )
+                                                        },
+                                                        selected = isSelected,
+                                                        onClick = {
+                                                            if (currentRoute != screen.route) {
+                                                                navController.navigate(screen.route) {
+                                                                    popUpTo(navController.graph.findStartDestination().id) {
+                                                                        saveState = true
+                                                                    }
+                                                                    launchSingleTop = true
+                                                                    restoreState = true
+                                                                }
+                                                            }
+                                                        },
+                                                        colors = NavigationRailItemDefaults.colors(
+                                                            selectedIconColor = ZeroXAccentBright,
+                                                            selectedTextColor = TextPrimary,
+                                                            unselectedIconColor = TextMuted,
+                                                            unselectedTextColor = TextMuted,
+                                                            indicatorColor = ZeroXAccent.copy(alpha = 0.20f)
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxHeight()
+                                                    .width(1.dp)
+                                                    .background(SurfaceTitaniumBorder)
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxHeight(),
+                                            contentAlignment = Alignment.TopCenter
+                                        ) {
+                                            NavHost(
+                                                navController = navController,
+                                                startDestination = Screen.Dashboard.route,
+                                                enterTransition = {
+                                                    if (reducedMotion) EnterTransition.None
+                                                    else fadeIn(animationSpec = tween(200)) +
+                                                        slideInVertically(animationSpec = tween(200)) { (it * 0.03f).toInt() }
+                                                },
+                                                exitTransition = {
+                                                    if (reducedMotion) ExitTransition.None
+                                                    else fadeOut(animationSpec = tween(150))
+                                                },
+                                                popEnterTransition = {
+                                                    if (reducedMotion) EnterTransition.None
+                                                    else fadeIn(animationSpec = tween(200))
+                                                },
+                                                popExitTransition = {
+                                                    if (reducedMotion) ExitTransition.None
+                                                    else fadeOut(animationSpec = tween(150)) +
+                                                        slideOutVertically(animationSpec = tween(150)) { (it * 0.03f).toInt() }
+                                                },
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .widthIn(max = 720.dp)
+                                            ) {
+                                    composable(Screen.Dashboard.route) {
+                                        DashboardScreen(
+                                            stats = deviceStats,
+                                            networkStats = networkStats,
+                                            bottleneckAnalysis = bottleneckAnalysis,
+                                            activeRecommendations = activeRecommendations,
+                                            installedGames = gameProfiles,
+                                            benchmarkSessions = benchmarkSessions,
+                                            isBenchmarking = isBenchmarking,
+                                            isScanning = isScanning,
+                                            benchmarkSeconds = benchmarkSeconds,
+                                            autopilotState = autopilotState,
+                                            smartAimControlState = smartAimControlState,
+                                            protectionStatus = protectionStatus,
+                                            cpuTelemetry = cpuTelemetry,
+                                            deviceHealthReport = deviceHealthReport,
+                                            sessionLaunchPrompt = sessionLaunchPrompt,
+                                            pendingRecoveryState = pendingRecoveryState,
+                                            noHudModeEnabled = overlayConfig.noHudModeEnabled,
+                                            isNoHudSessionActive = isNoHudSessionActive,
+                                            isPremium = entitlement.isPremium,
+                                            onToggleAutopilot = { enabled ->
+                                                viewModel.setAutopilotMasterEnabled(enabled)
+                                            },
+                                            onSelectAutopilotProfile = { profile ->
+                                                viewModel.setAutopilotProfile(profile)
+                                            },
+                                            onSetSmartAimMode = { mode ->
+                                                viewModel.setSmartAimMode(mode)
+                                            },
+                                            onLaunchGame = { game ->
+                                                viewModel.launchGame(applicationContext, game, true)
+                                            },
+                                            onStartGamingSession = { selectedProfile, gameTitle, profileType, allowWithoutOverlay, allowWithoutLaunch ->
+                                                viewModel.startGamingSessionWithOverlay(
+                                                    context = applicationContext,
+                                                    selectedProfile = selectedProfile,
+                                                    selectedGameTitle = gameTitle,
+                                                    profileType = profileType,
+                                                    allowWithoutOverlay = allowWithoutOverlay,
+                                                    allowWithoutGameLaunch = allowWithoutLaunch
+                                                )
+                                            },
+                                            onToggleNoHudMode = { enabled ->
+                                                viewModel.updateOverlayConfig(applicationContext) {
+                                                    it.copy(noHudModeEnabled = enabled)
+                                                }
+                                            },
+                                            onEndActiveSession = {
+                                                viewModel.endSession(applicationContext)
+                                            },
+                                            onRestorePendingRecovery = {
+                                                viewModel.restorePendingRecovery(applicationContext)
+                                            },
+                                            onDismissSessionPrompt = {
+                                                viewModel.dismissSessionLaunchPrompt()
+                                            },
+                                            onOpenPermissionCenter = {
+                                                navController.navigate(Screen.PermissionCenter.route) {
+                                                    launchSingleTop = true
+                                                }
+                                            },
+                                            onStartBenchmark = { label, game, graphics, fpsSource, notes ->
+                                                viewModel.startBenchmarkSession(
+                                                    context = applicationContext,
+                                                    label = label,
+                                                    gameTitle = game,
+                                                    graphicsSettings = graphics,
+                                                    fpsSource = fpsSource,
+                                                    testNotes = notes
+                                                )
+                                            },
+                                            onStopBenchmark = { avgFps, minFps ->
+                                                viewModel.stopBenchmarkSession(applicationContext, avgFps, minFps)
+                                            },
+                                            onDismissRecommendation = { ruleId -> viewModel.dismissAdvisorRecommendation(ruleId) },
+                                            onResetDismissedRules = { viewModel.resetDismissedAdvisorRules() },
+                                            onRunScanClick = {
+                                                navController.navigate(Screen.Scan.route)
+                                                viewModel.runDiagnosticScan(applicationContext)
+                                            },
+                                            onOpenChecklistClick = {
+                                                navController.navigate(Screen.Scan.route)
+                                            },
+                                            onNavigateToGamingSpace = {
+                                                navController.navigate(Screen.Profiles.route) {
+                                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                                    launchSingleTop = true
+                                                    restoreState = true
+                                                }
+                                            },
+                                            onNavigateToOverlay = {
+                                                isSidebarOpen = true
+                                            },
+                                            onNavigateToOverlaySettings = {
+                                                navController.navigate(Screen.Settings.route) {
+                                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                                    launchSingleTop = true
+                                                    restoreState = true
+                                                }
+                                            },
+                                            onNavigateToNetwork = {
+                                                navController.navigate(Screen.Network.route)
+                                            },
+                                            onNavigateToBenchmark = {
+                                                navController.navigate(Screen.BenchmarkLab.route)
+                                            },
+                                            onNavigateToAim = {
+                                                pendingAimTabState.intValue = 0
+                                                navController.navigate(Screen.Aim.route)
+                                            },
+                                            onNavigateToReports = {
+                                                navController.navigate(Screen.Reports.route) {
+                                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                                    launchSingleTop = true
+                                                    restoreState = true
+                                                }
+                                            },
+                                            onNavigateToPremium = {
+                                                navController.navigate(Screen.Premium.route)
+                                            },
+                                            onNavigateToSmartGaming = {
+                                                navController.navigate(Screen.SmartGaming.route)
+                                            },
+                                            onNavigateToSessionHud = {
+                                                navController.navigate(Screen.GamingSession.route) {
+                                                    launchSingleTop = true
+                                                }
+                                            },
+                                            onNavigateToProfile = {
+                                                navController.navigate(Screen.Profile.route) {
+                                                    launchSingleTop = true
+                                                }
+                                            }
+                                        )
+                                    }
+                                    composable(Screen.GamingSession.route) {
+                                        GamingSessionScreen(
+                                            stats = deviceStats,
+                                            networkStats = networkStats,
+                                            autopilotState = autopilotState,
+                                            protectionStatus = protectionStatus,
+                                            isBenchmarking = isBenchmarking,
+                                            benchmarkSeconds = benchmarkSeconds,
+                                            onSelectProfile = { profile ->
+                                                viewModel.setAutopilotProfile(profile)
+                                            },
+                                            onStartSession = {
+                                                viewModel.startBenchmarkSession(
+                                                    context = applicationContext,
+                                                    label = "Live Session",
+                                                    gameTitle = autopilotState.targetGameTitle.ifBlank { "Global Gaming Mode" },
+                                                    graphicsSettings = autopilotState.activeProfile.displayName,
+                                                    fpsSource = "PowerManager Thermal Telemetry",
+                                                    testNotes = "Started from Gaming Session HUD"
+                                                )
+                                            },
+                                            onStopAndSaveSession = { avgFps, minFps ->
+                                                viewModel.stopBenchmarkSession(applicationContext, avgFps, minFps)
+                                            },
+                                            onRefreshPing = { viewModel.testNetworkPing() },
+                                            onOpenOverlayPreview = { isSidebarOpen = true },
+                                            onBackClick = { navController.popBackStack() }
+                                        )
+                                    }
+                                    composable(Screen.Tools.route) {
+                                        ToolsHubScreen(
+                                            isPremium = entitlement.isPremium,
+                                            isGamingSessionActive = isBenchmarking || autopilotState.isSessionActive,
+                                            isAutopilotActive = autopilotState.isSessionActive,
+                                            thermalSeverity = protectionStatus.overallSeverity,
+                                            onNavigateToScan = { navController.navigate(Screen.Scan.route) },
+                                            onNavigateToNetwork = { navController.navigate(Screen.Network.route) },
+                                            onNavigateToAim = {
+                                                pendingAimTabState.intValue = 0
+                                                navController.navigate(Screen.Aim.route)
+                                            },
+                                            onNavigateToLab = { navController.navigate(Screen.BenchmarkLab.route) },
+                                            onNavigateToDeviceControl = { navController.navigate(Screen.DeviceControl.route) },
+                                            onNavigateToSmartGaming = { navController.navigate(Screen.SmartGaming.route) },
+                                            onNavigateToPremium = { navController.navigate(Screen.Premium.route) }
+                                        )
+                                    }
+                                    composable(Screen.DeviceControl.route) {
+                                        DeviceControlScreen(
+                                            capabilities = deviceCapabilities,
+                                            controlState = currentControlState,
+                                            savedSystemState = savedSystemState,
+                                            profileApplyMessage = profileApplyMessage,
+                                            onRefreshCapabilities = { ctx -> viewModel.refreshDeviceControlData(ctx) },
+                                            onApplyProfile = { ctx, profileType, onPermReq ->
+                                                viewModel.applyOptimizationProfile(ctx, profileType, onPermReq)
+                                            },
+                                            onRestoreOriginals = { ctx -> viewModel.restoreOriginalSystemSettings(ctx) },
+                                            onUpdateBrightness = { ctx, mode, level -> viewModel.updateBrightness(ctx, mode, level) },
+                                            onUpdateTimeout = { ctx, timeoutMs -> viewModel.updateScreenTimeout(ctx, timeoutMs) },
+                                            onUpdateAutoRotate = { ctx, rotate -> viewModel.updateAutoRotate(ctx, rotate) },
+                                            onUpdateDndFilter = { ctx, filter -> viewModel.updateDndFilter(ctx, filter) },
+                                            onLaunchOemGamingSpace = { ctx -> viewModel.launchOemGamingSpace(ctx) },
+                                            onClearMessage = { viewModel.clearProfileApplyMessage() },
+                                            onBackClick = { navController.popBackStack() }
+                                        )
+                                    }
+                                    composable(Screen.Premium.route) {
+                                        PremiumScreen(
+                                            billingManager = GooglePlayBillingManager,
+                                            onBackClick = { navController.popBackStack() }
+                                        )
+                                    }
+                                    composable(Screen.SmartGaming.route) {
+                                        var autopilotPermFeedback by remember { mutableStateOf<String?>(null) }
+                                        SmartGamingDashboard(
+                                            deviceStats = deviceStats,
+                                            autopilotState = autopilotState,
+                                            protectionStatus = protectionStatus,
+                                            backgroundApps = backgroundApps,
+                                            gameProfiles = gameProfiles,
+                                            permissionActionBanner = autopilotPermFeedback,
+                                            onDismissPermissionBanner = { autopilotPermFeedback = null },
+                                            onToggleAutopilotMaster = { enabled ->
+                                                viewModel.setAutopilotMasterEnabled(enabled)
+                                            },
+                                            onSelectProfile = { profile ->
+                                                viewModel.setAutopilotProfile(profile)
+                                            },
+                                            onSelectTargetGame = { game ->
+                                                viewModel.selectAutopilotGame(game)
+                                            },
+                                            onStartSession = { profile ->
+                                                autopilotPermFeedback = null
+                                                viewModel.startAutopilotSession(applicationContext, profile) { missingPerm ->
+                                                    val friendly = when (missingPerm) {
+                                                        "android.permission.WRITE_SETTINGS" -> "Modify System Settings"
+                                                        "android.permission.ACCESS_NOTIFICATION_POLICY" -> "Do Not Disturb Access"
+                                                        else -> missingPerm
+                                                    }
+                                                    autopilotPermFeedback = "Optional permission '$friendly' not granted — remaining authorized adjustments applied. Expand Official Android Permissions Status below to enable."
+                                                }
+                                            },
+                                            onStopSession = {
+                                                autopilotPermFeedback = null
+                                                viewModel.stopAutopilotSession(applicationContext)
+                                            },
+                                            onRefreshBackgroundApps = { ctx ->
+                                                viewModel.refreshBackgroundApps(ctx)
+                                            },
+                                            onRefreshUsageStatus = { ctx ->
+                                                viewModel.refreshUsageAccessStatus(ctx)
+                                            },
+                                            onOpenAppSettings = { ctx, pkg ->
+                                                viewModel.openAppDetailsSettings(ctx, pkg)
+                                            },
+                                            onBackClick = { navController.popBackStack() }
+                                        )
+                                    }
+                                    composable(Screen.Scan.route) {
+                                        ScanScreen(
+                                            isScanning = isScanning,
+                                            results = diagnosticResults,
+                                            bottleneckAnalysis = bottleneckAnalysis,
+                                            checklist = preGameChecklist,
+                                            storageData = storageData,
+                                            displayData = displayData,
+                                            batteryData = batteryData,
+                                            systemData = systemData,
+                                            diagnosticReport = diagnosticReport,
+                                            edgeResponseState = edgeResponseState,
+                                            lastSwipeResult = lastSwipeResult,
+                                            onToggleChecklistItem = { id -> viewModel.toggleChecklistItem(id) },
+                                            onStartScan = { viewModel.runDiagnosticScan(applicationContext) },
+                                            onRecordSwipe = { swipe -> viewModel.recordSwipeMetric(swipe) },
+                                            onRecordEdgeHit = { edge -> viewModel.recordEdgeHit(edge) },
+                                            onResetEdgeTests = { viewModel.resetEdgeTests() },
+                                            onClearAppCache = { viewModel.clearAppCache(applicationContext) },
+                                            onRefreshDiagnostics = { viewModel.refreshDiagnostics(applicationContext) },
+                                            isPremium = entitlement.isPremium,
+                                            isAutopilotActive = autopilotState.isSessionActive,
+                                            thermalSeverity = protectionStatus.overallSeverity,
+                                            onBackClick = { navController.popBackStack() }
+                                        )
+                                    }
+                                    composable(Screen.Network.route) {
+                                        NetworkScreen(
+                                            stats = networkStats,
+                                            isSpeedTesting = isSpeedTesting,
+                                            speedTestProgress = speedTestProgress,
+                                            networkHistory = networkHistory,
+                                            onTestPing = { viewModel.testNetworkPing() },
+                                            onStartSpeedTest = { viewModel.startSpeedTest() },
+                                            onCancelSpeedTest = { viewModel.cancelSpeedTest() },
+                                            onClearHistory = { viewModel.clearNetworkHistory() },
+                                            isPremium = entitlement.isPremium,
+                                            isAutopilotActive = autopilotState.isSessionActive,
+                                            thermalSeverity = protectionStatus.overallSeverity,
+                                            onBackClick = { navController.popBackStack() }
+                                        )
+                                    }
+                                    composable(Screen.Profiles.route) {
+                                        GamingSpaceScreen(
+                                            profiles = gameProfiles,
+                                            deviceStats = deviceStats,
+                                            isBenchmarking = isBenchmarking,
+                                            benchmarkSeconds = benchmarkSeconds,
+                                            benchmarkSessions = benchmarkSessions,
+                                            installedApps = installedApps,
+                                            isLoadingApps = isLoadingApps,
+                                            isPremium = entitlement.isPremium,
+                                            isAutopilotActive = autopilotState.isSessionActive,
+                                            thermalSeverity = protectionStatus.overallSeverity,
+                                            onRefreshApps = { viewModel.loadInstalledApps(applicationContext) },
+                                            onAddGameToVault = { name, pkg -> viewModel.addGameToVault(applicationContext, name, pkg) },
+                                            onRemoveGameFromVault = { id -> viewModel.removeGameFromVault(id) },
+                                            onToggleFavorite = { id -> viewModel.toggleGameFavorite(id) },
+                                            onUpdateFullProfile = { updated -> viewModel.updateFullGameProfile(updated) },
+                                            onRestorePreviousProfile = { id -> viewModel.restorePreviousGameProfile(id) },
+                                            onDeleteProfilePermanently = { id -> viewModel.deleteGameProfilePermanently(id) },
+                                            onLaunchGame = { profile, autoTrack -> viewModel.launchGame(applicationContext, profile, autoTrack) },
+                                            onStopSession = { viewModel.stopBenchmarkSession(applicationContext) },
+                                            onOpenSidebarPreview = { isSidebarOpen = true }
+                                        )
+                                    }
+                                    composable(Screen.Aim.route) {
+                                        DisposableEffect(Unit) {
+                                            viewModel.initSmartAimEngine(applicationContext)
+                                            onDispose {
+                                                viewModel.stopSmartAimSensors()
+                                            }
+                                        }
+                                        AimIntelligenceScreen(
+                                            savedProfiles = savedProfiles,
+                                            trainingHistory = trainingHistory,
+                                            calibrationHistory = calibrationHistory,
+                                            onSaveProfile = { profile -> viewModel.saveSensitivityProfile(profile) },
+                                            onDeleteProfile = { id -> viewModel.deleteSensitivityProfile(id) },
+                                            onDuplicateProfile = { profile -> viewModel.duplicateSensitivityProfile(profile) },
+                                            onSaveCalibration = { attempt -> viewModel.saveCalibrationAttempt(attempt) },
+                                            onSaveTrainingSession = { stats -> viewModel.saveTrainingSession(stats) },
+                                            smartAimControlState = smartAimControlState,
+                                            gyroscopeState = gyroscopeState,
+                                            deviceSpecs = aimDeviceSpecs,
+                                            onMasterSwitchChanged = { enabled -> viewModel.setSmartAimMasterEnabled(enabled) },
+                                            onModeSelected = { mode -> viewModel.setSmartAimMode(mode) },
+                                            onGameSelected = { game -> viewModel.setSmartAimGame(game) },
+                                            onApplyPreset = { game, mode -> viewModel.applyAimPreset(game, mode) },
+                                            onCalibrateGyro = { viewModel.startGyroCalibration() },
+                                            onSelectSavedProfile = { profile -> viewModel.selectSensitivityProfile(profile) },
+                                            onExportProfilesJson = { viewModel.exportSensitivityProfilesJson() },
+                                            onImportProfilesJson = { raw -> viewModel.importSensitivityProfilesJson(raw) },
+                                            isPremium = entitlement.isPremium,
+                                            isAutopilotActive = autopilotState.isSessionActive,
+                                            thermalSeverity = protectionStatus.overallSeverity,
+                                            initialTab = pendingAimTab,
+                                            onBackClick = { navController.popBackStack() }
+                                        )
+                                    }
+                                    composable(Screen.BenchmarkLab.route) {
+                                        BenchmarkLabScreen(
+                                            labResults = benchmarkLabResults,
+                                            isLabRunning = isLabRunning,
+                                            labProgress = labProgress,
+                                            activeWorkload = activeLabWorkload,
+                                            telemetryTemp = labTelemetryTemp,
+                                            telemetryThermal = labTelemetryThermal,
+                                            isPremium = entitlement.isPremium,
+                                            isAutopilotActive = autopilotState.isSessionActive,
+                                            thermalSeverity = protectionStatus.overallSeverity,
+                                            onRunWorkload = { ctx, workload -> viewModel.runBenchmarkLabWorkload(ctx, workload) },
+                                            onCancelLab = { viewModel.cancelBenchmarkLab() },
+                                            onClearHistory = { viewModel.clearBenchmarkLabHistory() },
+                                            onBackClick = { navController.popBackStack() }
+                                        )
+                                    }
+                                    composable(Screen.Reports.route) {
+                                        ReportsScreen(
+                                            stats = deviceStats,
+                                            isBenchmarking = isBenchmarking,
+                                            benchmarkSeconds = benchmarkSeconds,
+                                            benchmarkSessions = benchmarkSessions,
+                                            isPremium = entitlement.isPremium,
+                                            isAutopilotActive = autopilotState.isSessionActive,
+                                            isScanning = isScanning,
+                                            protectionStatus = protectionStatus,
+                                            onStartBenchmark = { label, game, graphics, fpsSource, notes ->
+                                                viewModel.startBenchmarkSession(
+                                                    context = applicationContext,
+                                                    label = label,
+                                                    gameTitle = game,
+                                                    graphicsSettings = graphics,
+                                                    fpsSource = fpsSource,
+                                                    testNotes = notes
+                                                )
+                                            },
+                                            onStopBenchmark = { avgFps, minFps ->
+                                                viewModel.stopBenchmarkSession(applicationContext, avgFps, minFps)
+                                            },
+                                            onNavigateToPremium = {
+                                                navController.navigate(Screen.Premium.route)
+                                            }
+                                        )
+                                    }
+                                    composable(Screen.Settings.route) {
+                                        SettingsScreen(
+                                            overlayConfig = overlayConfig,
+                                            onUpdateOverlayConfig = { transform ->
+                                                viewModel.updateOverlayConfig(applicationContext, transform)
+                                            },
+                                            onNavigateToPremium = {
+                                                navController.navigate(Screen.Premium.route)
+                                            },
+                                            onOpenPermissionCenter = {
+                                                navController.navigate(Screen.PermissionCenter.route) {
+                                                    launchSingleTop = true
+                                                }
+                                            },
+                                            onOpenAbout = {
+                                                navController.navigate(Screen.About.route) {
+                                                    launchSingleTop = true
+                                                }
+                                            },
+                                            onOpenHelpFaq = {
+                                                navController.navigate(Screen.HelpFaq.route) {
+                                                    launchSingleTop = true
+                                                }
+                                            },
+                                            onOpenProfile = {
+                                                navController.navigate(Screen.Profile.route) {
+                                                    launchSingleTop = true
+                                                }
+                                            }
+                                        )
+                                    }
+                                    composable(Screen.Profile.route) {
+                                        ProfileScreen(
+                                            deviceStats = deviceStats,
+                                            activeProfile = autopilotState.activeProfile,
+                                            savedGamesCount = gameProfiles.count { it.isInLibrary },
+                                            recordedSessionsCount = benchmarkSessions.size,
+                                            isPremium = entitlement.isPremium,
+                                            onBackClick = { navController.popBackStack() },
+                                            onOpenPremium = {
+                                                navController.navigate(Screen.Premium.route) {
+                                                    launchSingleTop = true
+                                                }
+                                            },
+                                            onOpenSettings = {
+                                                navController.popBackStack(Screen.Settings.route, inclusive = false)
+                                            }
+                                        )
+                                    }
+                                    composable(Screen.PermissionCenter.route) {
+                                        PermissionSetupScreen(
+                                            onFinishSetup = { navController.popBackStack() },
+                                            isOnboardingMode = false
+                                        )
+                                    }
+                                    composable(Screen.About.route) {
+                                        AboutGameBoostScreen(
+                                            onBackClick = { navController.popBackStack() },
+                                            onOpenHelpFaq = {
+                                                navController.navigate(Screen.HelpFaq.route) { launchSingleTop = true }
+                                            },
+                                            onOpenPermissionCenter = {
+                                                navController.navigate(Screen.PermissionCenter.route) { launchSingleTop = true }
+                                            }
+                                        )
+                                    }
+                                    composable(Screen.HelpFaq.route) {
+                                        HelpFaqScreen(
+                                            onBackClick = { navController.popBackStack() },
+                                            onOpenPermissionCenter = {
+                                                navController.navigate(Screen.PermissionCenter.route) { launchSingleTop = true }
+                                            }
+                                        )
+                                    }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    SplashTransitionOverlay(
+                        visible = showSplash,
+                        onDismiss = { showSplash = false }
+                    )
+                }
+            }
+        }
+    }
+}

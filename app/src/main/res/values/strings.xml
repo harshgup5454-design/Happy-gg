@@ -1,0 +1,23 @@
+<resources>
+    <string name="app_name">ZeroX Boost</string>
+    <!-- Official Production Google AdMob App ID -->
+    <string name="admob_app_id" translatable="false">ca-app-pub-9880038173911569~6505410503</string>
+    <!-- Configurable Google Play Console product IDs (configure matching products in Play Console before release) -->
+    <string name="billing_product_pro_monthly" translatable="false">gameboost_pro_monthly</string>
+    <string name="billing_product_pro_yearly" translatable="false">gameboost_pro_yearly</string>
+    <string name="billing_product_pro_one_time" translatable="false"></string>
+    <string name="profile_banner_cd">Player profile cover banner</string>
+    <string name="profile_section_rig">Hardware &amp; Rig</string>
+    <string name="profile_section_account">Profile &amp; Account</string>
+    <string name="profile_device_label">Device</string>
+    <string name="profile_refresh_label">Display</string>
+    <string name="profile_memory_label">Memory</string>
+    <string name="profile_mode_label">Preferred Mode</string>
+    <string name="profile_edit_action">Edit Profile</string>
+    <string name="profile_open_settings">App Settings</string>
+    <string name="profile_stat_games">Games</string>
+    <string name="profile_stat_sessions">Sessions</string>
+    <string name="profile_stat_tier">Tier</string>
+    <string name="gaming_companion_title">Gaming Companion</string>
+    <string name="gaming_companion_subtitle">Smart reminders &amp; daily motivation (local, battery-safe)</string>
+</resources>
