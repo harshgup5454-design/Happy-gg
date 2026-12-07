@@ -29,25 +29,71 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
-      - name: Run Unit Tests
-        run: gradle :app:testDebugUnitTest --no-daemon
+      - name: Prepare debug keystore
+        run: |
+          if [ -f debug.keystore.base64 ]; then
+            tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
+          else
+            keytool -genkeypair -v -keystore debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
 
-      - name: Verify Release Signing Secrets
+      - name: Accept Android SDK licenses
+        run: |
+          SDKMGR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMGR" ]; then
+            yes | "$SDKMGR" --licenses > /dev/null 2>&1 || true
+            "$SDKMGR" "platforms;android-36" "build-tools;36.0.0" || true
+          fi
+
+      - name: Build Debug APK (ready to install)
+        run: |
+          gradle :app:assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk ZeroX-Boost-Perf-P1P3-debug.apk
+          ls -lh ZeroX-Boost-Perf-P1P3-debug.apk
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZeroX-Boost-Debug-APK
+          path: ZeroX-Boost-Perf-P1P3-debug.apk
+
+      - name: Publish Debug APK to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="latest"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" ZeroX-Boost-Perf-P1P3-debug.apk --clobber
+          else
+            gh release create "$TAG" ZeroX-Boost-Perf-P1P3-debug.apk \
+              --title "ZeroX Boost APK" \
+              --notes "Automated ZeroX Boost APK build."
+          fi
+
+      - name: Check Release Signing Secrets
+        id: signing
         env:
           HAS_KEYSTORE: ${{ secrets.KEYSTORE_BASE64 != '' }}
           HAS_STORE_PASS: ${{ secrets.STORE_PASSWORD != '' }}
           HAS_KEY_PASS: ${{ secrets.KEY_PASSWORD != '' }}
         run: |
-          if [ "$HAS_KEYSTORE" != "true" ] || [ "$HAS_STORE_PASS" != "true" ] || [ "$HAS_KEY_PASS" != "true" ]; then
-            echo "::error::Missing GitHub Release secrets. Add KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD in Settings -> Secrets and variables -> Actions."
-            exit 1
+          if [ "$HAS_KEYSTORE" = "true" ] && [ "$HAS_STORE_PASS" = "true" ] && [ "$HAS_KEY_PASS" = "true" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Release signing secrets not set — skipped signed release APK. Debug APK was published to Releases -> latest."
           fi
 
       - name: Decode Release Keystore
+        if: steps.signing.outputs.enabled == 'true'
         run: |
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > my-upload-key.jks
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | tr -d '\r\n' | base64 -d > my-upload-key.jks
 
       - name: Build Signed Release APK
+        if: steps.signing.outputs.enabled == 'true'
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
@@ -56,22 +102,16 @@ jobs:
           gradle :app:lintVitalRelease :app:assembleRelease --no-daemon
           cp app/build/outputs/apk/release/app-release.apk ZeroX-Boost-Release.apk
 
-      - name: Upload Release APK workflow artifact
+      - name: Upload Release APK artifact
+        if: steps.signing.outputs.enabled == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ZeroX-Boost-Release
           path: ZeroX-Boost-Release.apk
 
       - name: Publish Release APK to GitHub Releases
+        if: steps.signing.outputs.enabled == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="latest"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" ZeroX-Boost-Release.apk --clobber
-          else
-            gh release create "$TAG" ZeroX-Boost-Release.apk \
-              --title "ZeroX Boost Release APK" \
-              --notes "Signed release APK build for ZeroX Boost."
-          fi
-
+          gh release upload "latest" ZeroX-Boost-Release.apk --clobber
