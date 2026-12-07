@@ -675,9 +675,9 @@ fun ZeroXTelemetryAndModeRow(
                 .weight(1.42f)
                 .heightIn(min = 56.dp)
                 .testTag("dashboard_protection_card"),
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(14.dp),
             color = SurfaceTitanium,
-            border = BorderStroke(1.dp, ZeroXAccent.copy(alpha = 0.42f))
+            border = BorderStroke(1.dp, SurfaceTitaniumBorder)
         ) {
             Row(
                 modifier = Modifier
@@ -743,9 +743,9 @@ fun ZeroXTelemetryAndModeRow(
                 .clip(RoundedCornerShape(16.dp))
                 .clickable(onClick = onGamingModeClick)
                 .testTag("dashboard_gaming_mode_card"),
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(14.dp),
             color = SurfaceTitaniumElevated,
-            border = BorderStroke(1.2.dp, ZeroXAccentBright.copy(alpha = 0.72f))
+            border = BorderStroke(1.dp, ZeroXAccent.copy(alpha = 0.48f))
         ) {
             Row(
                 modifier = Modifier

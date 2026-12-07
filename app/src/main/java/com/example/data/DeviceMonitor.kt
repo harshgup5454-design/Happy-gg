@@ -52,6 +52,8 @@ object DeviceMonitor {
     @Volatile
     private var cachedStats: DeviceStats? = null
     @Volatile
+    private var cachedIncludesHeadroom: Boolean = false
+    @Volatile
     private var lastFetchElapsedMs: Long = 0L
 
     private const val DEFAULT_CACHE_TTL_MS = 5_000L
@@ -67,25 +69,44 @@ object DeviceMonitor {
     @Volatile
     internal var storageFetchCountForTesting: Int = 0
 
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    internal var thermalHeadroomFetchCountForTesting: Int = 0
+
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    internal var statsFetchCountForTesting: Int = 0
+
     /**
      * Returns a fresh telemetry snapshot if [maxAgeMs] has elapsed since the last sample,
      * otherwise reuses the recent sample to prevent duplicate Binder/StatFs/ThermalHeadroom
      * polling when ViewModel benchmark recording and GamingOverlayService both run.
+     *
+     * When [includeThermalHeadroom] is false, skips [PowerManager.getThermalHeadroom] HAL IPC.
+     * A cached snapshot with headroom satisfies both `true` and `false` requests within [maxAgeMs];
+     * a cached minimal snapshot satisfies `false` requests and upgrades when `true` is requested.
      */
-    fun getDeviceStatsCached(context: Context, maxAgeMs: Long = DEFAULT_CACHE_TTL_MS): DeviceStats {
+    fun getDeviceStatsCached(
+        context: Context,
+        maxAgeMs: Long = DEFAULT_CACHE_TTL_MS,
+        includeThermalHeadroom: Boolean = true
+    ): DeviceStats {
         val now = android.os.SystemClock.elapsedRealtime()
         val existing = cachedStats
-        if (existing != null && maxAgeMs > 0L && (now - lastFetchElapsedMs) in 0..maxAgeMs) {
+        val scopeSatisfied = !includeThermalHeadroom || cachedIncludesHeadroom
+        if (existing != null && scopeSatisfied && maxAgeMs > 0L && (now - lastFetchElapsedMs) in 0..maxAgeMs) {
             return existing
         }
         synchronized(cacheLock) {
             val recheckNow = android.os.SystemClock.elapsedRealtime()
             val lockedExisting = cachedStats
-            if (lockedExisting != null && maxAgeMs > 0L && (recheckNow - lastFetchElapsedMs) in 0..maxAgeMs) {
+            val lockedScopeSatisfied = !includeThermalHeadroom || cachedIncludesHeadroom
+            if (lockedExisting != null && lockedScopeSatisfied && maxAgeMs > 0L && (recheckNow - lastFetchElapsedMs) in 0..maxAgeMs) {
                 return lockedExisting
             }
-            val fresh = getDeviceStats(context)
+            val fresh = getDeviceStats(context, includeThermalHeadroom = includeThermalHeadroom)
             cachedStats = fresh
+            cachedIncludesHeadroom = includeThermalHeadroom
             lastFetchElapsedMs = android.os.SystemClock.elapsedRealtime()
             return fresh
         }
@@ -94,6 +115,7 @@ object DeviceMonitor {
     fun invalidateCache() {
         synchronized(cacheLock) {
             cachedStats = null
+            cachedIncludesHeadroom = false
             lastFetchElapsedMs = 0L
         }
         synchronized(storageCacheLock) {
@@ -137,7 +159,11 @@ object DeviceMonitor {
         }
     }
 
-    fun getDeviceStats(context: Context): DeviceStats {
+    fun getDeviceStats(
+        context: Context,
+        includeThermalHeadroom: Boolean = true
+    ): DeviceStats {
+        statsFetchCountForTesting++
         // Memory Monitoring via ActivityManager
         val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val memInfo = ActivityManager.MemoryInfo()
@@ -224,9 +250,10 @@ object DeviceMonitor {
                     else -> "Unknown status ($thermalStatusCode)"
                 }
 
-                // Thermal Headroom API (Android 11+ / API 30+)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                // Thermal Headroom API (Android 11+ / API 30+) — skipped for minimal background polling
+                if (includeThermalHeadroom && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     try {
+                        thermalHeadroomFetchCountForTesting++
                         val headroom = powerManager.getThermalHeadroom(30)
                         if (!headroom.isNaN() && headroom.isFinite() && headroom >= 0f) {
                             thermalHeadroom = String.format(Locale.US, "%.2f", headroom).toFloat()

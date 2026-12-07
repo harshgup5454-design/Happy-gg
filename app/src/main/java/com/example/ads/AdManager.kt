@@ -38,11 +38,15 @@ object AdMobConfig {
     const val TEST_APP_ID = "ca-app-pub-3940256099942544~3347511713"
     const val TEST_ADAPTIVE_BANNER_UNIT_ID = "ca-app-pub-3940256099942544/9214589741"
     const val TEST_NATIVE_SPONSORED_UNIT_ID = "ca-app-pub-3940256099942544/2247696110"
+    const val TEST_INTERSTITIAL_UNIT_ID = "ca-app-pub-3940256099942544/1033173712"
 
     // Official Production AdMob IDs (Banner = ...4673454081, Native Advanced = ...1855719057)
     const val PROD_APP_ID = "ca-app-pub-9880038173911569~6505410503"
     const val PROD_BANNER_UNIT_ID = "ca-app-pub-9880038173911569/4673454081"
     const val PROD_NATIVE_UNIT_ID = "ca-app-pub-9880038173911569/1855719057"
+    // Supply a dedicated AdMob Interstitial Ad Unit ID here before shipping release interstitials.
+    // Intentionally blank so release builds never reuse Banner/Native unit IDs or fabricate an ID.
+    const val PROD_INTERSTITIAL_UNIT_ID = ""
 
     val currentAppId: String
         get() = if (IS_TEST_MODE) TEST_APP_ID else PROD_APP_ID
@@ -52,6 +56,9 @@ object AdMobConfig {
 
     val currentNativeAdUnitId: String
         get() = if (IS_TEST_MODE) TEST_NATIVE_SPONSORED_UNIT_ID else PROD_NATIVE_UNIT_ID
+
+    val currentInterstitialAdUnitId: String
+        get() = if (IS_TEST_MODE) TEST_INTERSTITIAL_UNIT_ID else PROD_INTERSTITIAL_UNIT_ID
 }
 
 enum class AdScreenLocation {

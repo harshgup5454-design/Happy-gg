@@ -23,6 +23,18 @@ data class BackgroundAppItem(
 )
 
 /**
+ * Transparent summary of automatic power-saving workload reductions when Android Battery Saver
+ * is enabled or battery level is at or below the configured low-battery threshold.
+ * Note: Battery percentage alone does not determine game FPS; these changes only reduce ZeroX's
+ * own background telemetry, network probes, and optional Wi-Fi low-latency lock overhead.
+ */
+data class LowBatteryBackoffStatus(
+    val isActive: Boolean = false,
+    val reasons: List<String> = emptyList(),
+    val activeOptimizations: List<String> = emptyList()
+)
+
+/**
  * Live Autopilot State
  */
 data class AutopilotState(
@@ -46,6 +58,9 @@ data class AutopilotState(
     val isThermalThrottlingRisk: Boolean = false,
     val ramAvailableGb: Float = 0f,
     val batteryLevel: Int = 100,
+    val isLowBatteryBackoffActive: Boolean = false,
+    val lowBatteryBackoffReasons: List<String> = emptyList(),
+    val activeLowBatteryOptimizations: List<String> = emptyList(),
     val networkLatencyMs: Int = -1,
     val networkJitterMs: Int = 0,
     val networkType: String = "Unknown",
@@ -68,6 +83,39 @@ object SmartGamingManager {
         ProfileType.SMOOTHNESS_FOCUS -> 20_000L
         ProfileType.BALANCED -> 30_000L
         ProfileType.BATTERY_FRIENDLY -> 45_000L
+    }
+
+    /**
+     * Evaluates whether ZeroX should reduce its own nonessential background workload based on
+     * Android Battery Saver or the configured low-battery threshold. Essential session tracking
+     * and restoration via SessionRestorationCoordinator are always preserved.
+     */
+    fun evaluateLowBatteryBackoff(
+        batteryLevelPercent: Int,
+        isPowerSaveMode: Boolean,
+        thresholdPercent: Int = OverlayPreferences.config.value.lowBatteryThresholdPercent
+    ): LowBatteryBackoffStatus {
+        val clampedThreshold = thresholdPercent.coerceIn(10, 50)
+        val reasons = mutableListOf<String>()
+        if (isPowerSaveMode) {
+            reasons.add("Android Battery Saver is enabled")
+        }
+        if (batteryLevelPercent in 0..clampedThreshold) {
+            reasons.add("Battery at $batteryLevelPercent% (≤ $clampedThreshold% threshold)")
+        }
+        if (reasons.isEmpty()) {
+            return LowBatteryBackoffStatus(isActive = false)
+        }
+        return LowBatteryBackoffStatus(
+            isActive = true,
+            reasons = reasons,
+            activeOptimizations = listOf(
+                "Automatic network ping probes suspended",
+                "Nonessential HUD & benchmark telemetry intervals lengthened",
+                "ZeroX Wi-Fi low-latency lock deferred (system Wi-Fi settings unchanged)",
+                "Session tracking & baseline restoration remain active"
+            )
+        )
     }
 
     fun setAutopilotMasterEnabled(enabled: Boolean) {
@@ -112,12 +160,17 @@ object SmartGamingManager {
     fun updateSessionTelemetry(
         stats: DeviceStats,
         sessionSeconds: Int = _autopilotState.value.sessionDurationSeconds,
-        longSessionReminderMinutes: Int = 45
+        longSessionReminderMinutes: Int = 45,
+        precomputedProtection: GamingProtectionStatus? = null
     ) {
-        val protection = GamingProtectionEngine.evaluate(
+        val protection = precomputedProtection ?: GamingProtectionEngine.evaluate(
             stats = stats,
             sessionSeconds = sessionSeconds,
             longSessionThresholdMinutes = longSessionReminderMinutes
+        )
+        val backoff = evaluateLowBatteryBackoff(
+            batteryLevelPercent = stats.batteryLevelPercent,
+            isPowerSaveMode = stats.isPowerSaveMode
         )
         _autopilotState.update { current ->
             current.copy(
@@ -126,6 +179,9 @@ object SmartGamingManager {
                 isThermalThrottlingRisk = protection.isThermalThrottling || protection.overallSeverity == ProtectionSeverity.CRITICAL,
                 ramAvailableGb = stats.availableMemoryGb,
                 batteryLevel = stats.batteryLevelPercent,
+                isLowBatteryBackoffActive = backoff.isActive,
+                lowBatteryBackoffReasons = backoff.reasons,
+                activeLowBatteryOptimizations = backoff.activeOptimizations,
                 protectionStatus = protection
             )
         }
@@ -182,10 +238,16 @@ object SmartGamingManager {
         }
 
         if (profileDef.enableWifiLock) {
-            if (applyResult.wifiLockHeld) {
-                applied.add("Wi-Fi Low-Latency lock acquired")
-            } else {
-                skipped.add("Wi-Fi Low-Latency lock unavailable (not held by system)")
+            when {
+                applyResult.wifiLockDeferredForBattery -> {
+                    skipped.add("ZeroX Wi-Fi Low-Latency lock deferred (Battery Saver / low-battery backoff; user Wi-Fi settings untouched)")
+                }
+                applyResult.wifiLockHeld -> {
+                    applied.add("Wi-Fi Low-Latency lock acquired")
+                }
+                else -> {
+                    skipped.add("Wi-Fi Low-Latency lock unavailable (not held by system)")
+                }
             }
         } else {
             applied.add("Standard Wi-Fi power profile maintained")

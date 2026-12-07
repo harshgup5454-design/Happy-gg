@@ -22,11 +22,16 @@ data class GamingProtectionStatus(
 
 object GamingProtectionEngine {
 
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    internal var evaluateCountForTesting: Int = 0
+
     fun evaluate(
         stats: DeviceStats,
         sessionSeconds: Int = 0,
         longSessionThresholdMinutes: Int = 45
     ): GamingProtectionStatus {
+        evaluateCountForTesting++
         val alerts = mutableListOf<ProtectionAlert>()
 
         // 1. OS PowerManager Thermal Status

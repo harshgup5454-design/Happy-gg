@@ -69,6 +69,8 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.withLock
 import java.lang.ref.WeakReference
 import java.text.SimpleDateFormat
@@ -97,6 +99,14 @@ internal enum class HudPollingMode {
     FULL_SIDEBAR
 }
 
+private data class HudAutopilotSlice(
+    val isSessionActive: Boolean,
+    val isAutopilotEnabled: Boolean,
+    val activeProfile: ProfileType,
+    val targetGameTitle: String,
+    val isLowBatteryBackoffActive: Boolean
+)
+
 class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, SavedStateRegistryOwner {
 
     private val lifecycleRegistry = LifecycleRegistry(this)
@@ -115,6 +125,7 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
     private var sessionTimerJob: Job? = null
     private var brightnessWriteJob: Job? = null
     private var screenStateReceiver: BroadcastReceiver? = null
+    private var thermalStatusListener: Any? = null
     private val sessionTimer = ElapsedSessionTimer()
 
     private val coroutineExceptionHandler = CoroutineExceptionHandler { _, throwable ->
@@ -140,6 +151,7 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
     private var isSidebarOpen by mutableStateOf(false)
     private var isCompactMode by mutableStateOf(false)
     private var isScreenInteractive by mutableStateOf(true)
+    private var isLowBatteryBackoff by mutableStateOf(false)
     private var savedHandleYOffsetPx = 0
     private var sessionSeconds by mutableStateOf(0L)
     private var isTimerRunning by mutableStateOf(true)
@@ -197,11 +209,49 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
             isSidebarOpen: Boolean,
             lastRefreshElapsedMs: Long,
             nowElapsedMs: Long,
-            isScreenInteractive: Boolean = true
+            isScreenInteractive: Boolean = true,
+            isLowBatteryBackoff: Boolean = false
         ): Boolean {
-            if (!alertsEnabled || !isSidebarOpen || !isScreenInteractive) return false
+            if (!alertsEnabled || !isSidebarOpen || !isScreenInteractive || isLowBatteryBackoff) return false
             if (lastRefreshElapsedMs <= 0L) return true
             return (nowElapsedMs - lastRefreshElapsedMs) >= AUTO_PING_MIN_INTERVAL_MS
+        }
+
+        /**
+         * Resolves HUD telemetry polling delay while honoring the active profile's configured
+         * monitoring interval (20s / 30s / 45s) and applying automatic backoff during Battery Saver
+         * or low battery.
+         */
+        internal fun resolvePollingDelayMs(
+            mode: HudPollingMode,
+            profileIntervalMs: Long,
+            isLowBatteryBackoff: Boolean
+        ): Long {
+            val profileBounded = profileIntervalMs.coerceIn(15_000L, 60_000L)
+            if (isLowBatteryBackoff) {
+                return when (mode) {
+                    HudPollingMode.COMPACT_PILL -> maxOf(profileBounded, 60_000L).coerceAtMost(90_000L)
+                    else -> maxOf(profileBounded, 45_000L).coerceAtMost(90_000L)
+                }
+            }
+            return when (mode) {
+                HudPollingMode.COMPACT_PILL -> maxOf(profileBounded, 20_000L)
+                else -> profileBounded
+            }
+        }
+
+        /**
+         * Reduces Compose overlay redraws caused by 1 Hz timer updates when displaying the compact
+         * pill or while low-battery backoff is active.
+         */
+        internal fun resolveSessionTimerTickMs(
+            mode: HudPollingMode,
+            isLowBatteryBackoff: Boolean
+        ): Long = when {
+            mode == HudPollingMode.COMPACT_PILL && isLowBatteryBackoff -> 10_000L
+            mode == HudPollingMode.COMPACT_PILL -> 5_000L
+            isLowBatteryBackoff -> 5_000L
+            else -> 1_000L
         }
 
         private val _isServiceRunning = MutableStateFlow(false)
@@ -670,33 +720,88 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
     )
 
     private fun registerScreenStateReceiver() {
-        if (screenStateReceiver != null) return
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context?, intent: Intent?) {
-                when (intent?.action) {
-                    Intent.ACTION_SCREEN_OFF -> handleScreenInteractiveChanged(false)
-                    Intent.ACTION_SCREEN_ON -> handleScreenInteractiveChanged(true)
+        if (screenStateReceiver == null) {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    when (intent?.action) {
+                        Intent.ACTION_SCREEN_OFF -> handleScreenInteractiveChanged(false)
+                        Intent.ACTION_SCREEN_ON -> handleScreenInteractiveChanged(true)
+                        PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> handlePowerSaveModeChanged()
+                    }
                 }
             }
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+            }
+            try {
+                ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+                screenStateReceiver = receiver
+            } catch (t: Throwable) {
+                logEvent("Screen-state receiver registration skipped: ${t.javaClass.simpleName}")
+            }
         }
-        val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_SCREEN_ON)
-        }
-        try {
-            ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-            screenStateReceiver = receiver
-        } catch (t: Throwable) {
-            logEvent("Screen-state receiver registration skipped: ${t.javaClass.simpleName}")
+        registerThermalStatusListenerSafely()
+    }
+
+    private fun handlePowerSaveModeChanged() {
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val powerSave = try { pm?.isPowerSaveMode == true } catch (_: Throwable) { false }
+        val backoff = SmartGamingManager.evaluateLowBatteryBackoff(
+            batteryLevelPercent = batteryLevel,
+            isPowerSaveMode = powerSave
+        )
+        if (isLowBatteryBackoff != backoff.isActive) {
+            isLowBatteryBackoff = backoff.isActive
+            if (backoff.isActive && DeviceControlEngine.releaseWifiLockIfHeld()) {
+                logEvent("Released ZeroX Wi-Fi low-latency lock due to low-battery / Battery Saver backoff")
+            }
         }
     }
 
-    private fun unregisterScreenStateReceiverSafely() {
-        val receiver = screenStateReceiver ?: return
-        screenStateReceiver = null
+    private fun registerThermalStatusListenerSafely() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || thermalStatusListener != null) return
         try {
-            unregisterReceiver(receiver)
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            val listener = PowerManager.OnThermalStatusChangedListener { code ->
+                val label = when (code) {
+                    PowerManager.THERMAL_STATUS_NONE -> "Normal (No throttling reported by OS)"
+                    PowerManager.THERMAL_STATUS_LIGHT -> "Light (Minor throttling risk reported by OS)"
+                    PowerManager.THERMAL_STATUS_MODERATE -> "Moderate (Throttling may begin depending on OEM)"
+                    PowerManager.THERMAL_STATUS_SEVERE -> "Severe (OS reports thermal throttling active)"
+                    PowerManager.THERMAL_STATUS_CRITICAL -> "Critical (Heavy thermal throttling active)"
+                    PowerManager.THERMAL_STATUS_EMERGENCY -> "Emergency (Emergency thermal state)"
+                    PowerManager.THERMAL_STATUS_SHUTDOWN -> "Shutdown (Thermal shutdown triggered)"
+                    else -> "Unknown status ($code)"
+                }
+                if (thermalStatus != label) {
+                    thermalStatus = label
+                }
+            }
+            pm.addThermalStatusListener(ContextCompat.getMainExecutor(this), listener)
+            thermalStatusListener = listener
         } catch (_: Throwable) {}
+    }
+
+    private fun unregisterScreenStateReceiverSafely() {
+        val receiver = screenStateReceiver
+        if (receiver != null) {
+            screenStateReceiver = null
+            try {
+                unregisterReceiver(receiver)
+            } catch (_: Throwable) {}
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val listener = thermalStatusListener as? PowerManager.OnThermalStatusChangedListener
+            thermalStatusListener = null
+            if (listener != null) {
+                try {
+                    val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                    pm?.removeThermalStatusListener(listener)
+                } catch (_: Throwable) {}
+            }
+        }
     }
 
     private fun handleScreenInteractiveChanged(interactive: Boolean) {
@@ -777,8 +882,10 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         if (sessionTimerJob?.isActive == true) return
         sessionTimerJob = serviceScope.launch {
             syncSessionTimerDisplay()
-            while (isActive && currentPollingMode() != HudPollingMode.SUSPENDED && isTimerRunning) {
-                delay(1000L)
+            while (isActive && isTimerRunning) {
+                val activeMode = currentPollingMode()
+                if (activeMode == HudPollingMode.SUSPENDED) break
+                delay(resolveSessionTimerTickMs(activeMode, isLowBatteryBackoff))
                 syncSessionTimerDisplay()
             }
         }
@@ -829,7 +936,23 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
                 val mode = currentPollingMode()
                 if (mode == HudPollingMode.SUSPENDED) break
                 try {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this@GamingOverlayService)) {
+                    val vmOwnsSessionTelemetry = _isViewModelTelemetryActive.value
+                    val needsFullSidebar = mode == HudPollingMode.FULL_SIDEBAR
+                    val cacheMaxAgeMs = if (vmOwnsSessionTelemetry) 10_000L else 5_000L
+                    val stats = withContext(Dispatchers.IO) {
+                        val allowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+                            Settings.canDrawOverlays(this@GamingOverlayService)
+                        if (allowed) {
+                            DeviceMonitor.getDeviceStatsCached(
+                                context = applicationContext,
+                                maxAgeMs = cacheMaxAgeMs,
+                                includeThermalHeadroom = needsFullSidebar
+                            )
+                        } else {
+                            null
+                        }
+                    }
+                    if (stats == null) {
                         logEvent("Overlay permission revoked by user. Stopping service safely.")
                         _lastOverlayError.value = "Display Over Other Apps permission was revoked."
                         _isServiceRunning.value = false
@@ -839,11 +962,6 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
                         stopSelf()
                         break
                     }
-
-                    val vmOwnsSessionTelemetry = _isViewModelTelemetryActive.value
-                    val stats = withContext(Dispatchers.IO) {
-                        DeviceMonitor.getDeviceStatsCached(applicationContext, maxAgeMs = 5_000L)
-                    }
                     // Always visible in both Compact Pill and Full Sidebar (update only on change)
                     if (batteryTemp != stats.batteryTemperatureC) batteryTemp = stats.batteryTemperatureC
                     if (batteryLevel != stats.batteryLevelPercent) batteryLevel = stats.batteryLevelPercent
@@ -851,7 +969,7 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
                     if (thermalStatus != stats.powerManagerThermalStatus) thermalStatus = stats.powerManagerThermalStatus
 
                     // Heavy / sidebar-only telemetry skipped while in Compact Pill mode
-                    if (mode == HudPollingMode.FULL_SIDEBAR) {
+                    if (needsFullSidebar) {
                         if (memoryUsage != stats.memoryUsagePercent) memoryUsage = stats.memoryUsagePercent
                         if (availMemory != stats.availableMemoryGb) availMemory = stats.availableMemoryGb
                         if (thermalHeadroom != stats.thermalHeadroom) thermalHeadroom = stats.thermalHeadroom
@@ -859,11 +977,23 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
 
                         val reminderMins = OverlayPreferences.config.value.longSessionReminderMinutes
                         val autopilot = SmartGamingManager.autopilotState.value
+                        val elapsedSec = if (autopilot.isSessionActive && !vmOwnsSessionTelemetry) {
+                            when {
+                                autopilot.sessionStartElapsedMs > 0L ->
+                                    ((android.os.SystemClock.elapsedRealtime() - autopilot.sessionStartElapsedMs) / 1000L).toInt().coerceAtLeast(0)
+                                autopilot.sessionStartTimeMs > 0L ->
+                                    ((System.currentTimeMillis() - autopilot.sessionStartTimeMs) / 1000L).toInt().coerceAtLeast(0)
+                                else -> autopilot.sessionDurationSeconds
+                            }
+                        } else {
+                            0
+                        }
                         val protection = if (vmOwnsSessionTelemetry) {
                             autopilot.protectionStatus
                         } else {
                             GamingProtectionEngine.evaluate(
                                 stats = stats,
+                                sessionSeconds = elapsedSec,
                                 longSessionThresholdMinutes = reminderMins
                             )
                         }
@@ -873,17 +1003,11 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
                         if (protectionAlertHeadline != nextAlert) protectionAlertHeadline = nextAlert
 
                         if (autopilot.isSessionActive && !vmOwnsSessionTelemetry) {
-                            val elapsedSec = when {
-                                autopilot.sessionStartElapsedMs > 0L ->
-                                    ((android.os.SystemClock.elapsedRealtime() - autopilot.sessionStartElapsedMs) / 1000L).toInt().coerceAtLeast(0)
-                                autopilot.sessionStartTimeMs > 0L ->
-                                    ((System.currentTimeMillis() - autopilot.sessionStartTimeMs) / 1000L).toInt().coerceAtLeast(0)
-                                else -> autopilot.sessionDurationSeconds
-                            }
                             SmartGamingManager.updateSessionTelemetry(
                                 stats = stats,
                                 sessionSeconds = elapsedSec,
-                                longSessionReminderMinutes = reminderMins
+                                longSessionReminderMinutes = reminderMins,
+                                precomputedProtection = protection
                             )
                         }
 
@@ -907,12 +1031,31 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
                         }
                     }
 
-                    val netStats = withContext(Dispatchers.IO) {
-                        NetworkMonitor.getNetworkStats(applicationContext)
+                    val backoffStatus = SmartGamingManager.evaluateLowBatteryBackoff(
+                        batteryLevelPercent = stats.batteryLevelPercent,
+                        isPowerSaveMode = stats.isPowerSaveMode
+                    )
+                    if (isLowBatteryBackoff != backoffStatus.isActive) {
+                        isLowBatteryBackoff = backoffStatus.isActive
                     }
-                    if (isNetworkConnected != netStats.isConnected) isNetworkConnected = netStats.isConnected
-                    if (connectionType != netStats.connectionType) connectionType = netStats.connectionType
-                    if (wifiBandLabel != netStats.wifiBandLabel) wifiBandLabel = netStats.wifiBandLabel
+                    if (backoffStatus.isActive && DeviceControlEngine.releaseWifiLockIfHeld()) {
+                        logEvent("Released ZeroX Wi-Fi low-latency lock during low-battery backoff")
+                    }
+
+                    // Skip nonessential network polling in compact pill during low-battery backoff
+                    val shouldReadNetwork = needsFullSidebar || !backoffStatus.isActive
+                    val netStats = if (shouldReadNetwork) {
+                        withContext(Dispatchers.IO) {
+                            NetworkMonitor.getNetworkStats(applicationContext)
+                        }
+                    } else {
+                        null
+                    }
+                    if (netStats != null) {
+                        if (isNetworkConnected != netStats.isConnected) isNetworkConnected = netStats.isConnected
+                        if (connectionType != netStats.connectionType) connectionType = netStats.connectionType
+                        if (wifiBandLabel != netStats.wifiBandLabel) wifiBandLabel = netStats.wifiBandLabel
+                    }
 
                     val nowElapsed = android.os.SystemClock.elapsedRealtime()
                     val autoAlertDue = shouldRunAutoPingProbe(
@@ -920,10 +1063,11 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
                         isSidebarOpen = isSidebarOpen,
                         lastRefreshElapsedMs = lastPingRefreshElapsedMs,
                         nowElapsedMs = nowElapsed,
-                        isScreenInteractive = isScreenInteractive
+                        isScreenInteractive = isScreenInteractive,
+                        isLowBatteryBackoff = backoffStatus.isActive
                     )
 
-                    if (autoAlertDue) {
+                    if (autoAlertDue && netStats != null) {
                         lastPingRefreshElapsedMs = nowElapsed
                         if (netStats.isConnected) {
                             val burst = withContext(Dispatchers.IO) { NetworkMonitor.measurePingStability() }
@@ -942,11 +1086,11 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
                     logEvent("Telemetry polling warning: ${t.javaClass.simpleName}: ${t.message}")
                 }
                 val baseCadence = SmartGamingManager.autopilotState.value.monitoringIntervalMs
-                val pollDelay = if (mode == HudPollingMode.COMPACT_PILL) {
-                    baseCadence.coerceIn(10_000L, 12_000L)
-                } else {
-                    baseCadence.coerceIn(8_000L, 12_000L)
-                }
+                val pollDelay = resolvePollingDelayMs(
+                    mode = mode,
+                    profileIntervalMs = baseCadence,
+                    isLowBatteryBackoff = isLowBatteryBackoff
+                )
                 delay(pollDelay)
             }
         }
@@ -1165,8 +1309,33 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
 
                 setContent {
                     val overlayConfig by OverlayPreferences.config.collectAsState()
-                    val autopilot by SmartGamingManager.autopilotState.collectAsState()
+                    val initialAutopilot = remember {
+                        val s = SmartGamingManager.autopilotState.value
+                        HudAutopilotSlice(
+                            isSessionActive = s.isSessionActive,
+                            isAutopilotEnabled = s.isAutopilotEnabled,
+                            activeProfile = s.activeProfile,
+                            targetGameTitle = s.targetGameTitle,
+                            isLowBatteryBackoffActive = s.isLowBatteryBackoffActive
+                        )
+                    }
+                    val autopilotFlow = remember {
+                        SmartGamingManager.autopilotState
+                            .map { s ->
+                                HudAutopilotSlice(
+                                    isSessionActive = s.isSessionActive,
+                                    isAutopilotEnabled = s.isAutopilotEnabled,
+                                    activeProfile = s.activeProfile,
+                                    targetGameTitle = s.targetGameTitle,
+                                    isLowBatteryBackoffActive = s.isLowBatteryBackoffActive
+                                )
+                            }
+                            .distinctUntilChanged()
+                    }
+                    val autopilot by autopilotFlow.collectAsState(initial = initialAutopilot)
                     val autopilotLabel = when {
+                        autopilot.isSessionActive && autopilot.isLowBatteryBackoffActive ->
+                            "Profile: ${autopilot.activeProfile.displayName} • Eco Backoff"
                         autopilot.isSessionActive -> "Profile: ${autopilot.activeProfile.displayName}"
                         autopilot.isAutopilotEnabled -> "Profile Armed"
                         else -> "Manual Control"

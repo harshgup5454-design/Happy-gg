@@ -76,6 +76,8 @@ fun DashboardScreen(
     onSelectAutopilotProfile: (ProfileType) -> Unit = {},
     onSetSmartAimMode: (AimOptimizationMode) -> Unit = {},
     onLaunchGame: (GameProfile) -> Unit = {},
+    onOpenGameDetails: (GameProfile) -> Unit = {},
+    onToggleGameFavorite: (GameProfile) -> Unit = {},
     onStartGamingSession: ((GameProfile?, String, ProfileType, Boolean, Boolean) -> Unit)? = null,
     onToggleNoHudMode: (Boolean) -> Unit = {},
     onEndActiveSession: () -> Unit = {},
@@ -418,14 +420,21 @@ fun DashboardScreen(
                     }
                 }
 
-                // 2. GAME READY HERO BANNER WITH ARTWORK & PROMINENT QUICK BOOST CTA
+                // 2. FEATURED GAME LAUNCHER HERO (Game-Library-First above the fold)
                 item {
+                    val featuredGame = remember(installedGames) { selectFeaturedGame(installedGames) }
                     val quickBoostScrollIndex = if (pendingRecoveryState.hasUnfinishedBaseline) 8 else 7
                     TacticalCardEntrance(delayMillis = 0) {
-                        ZeroXHomeHeroSection(
+                        ZeroXFeaturedGameHero(
+                            featuredGame = featuredGame,
+                            context = context,
                             isSessionActive = isBenchmarking || isNoHudSessionActive || autopilotState.isSessionActive,
-                            isQuickBoostActive = quickBoostState.hasActiveReversibleChanges,
                             formattedSessionTime = formattedSessionTime,
+                            noHudModeEnabled = noHudModeEnabled,
+                            onLaunchFeatured = onLaunchGame,
+                            onToggleFavorite = onToggleGameFavorite,
+                            onOpenDetails = onOpenGameDetails,
+                            onAddGamesClick = onNavigateToGamingSpace,
                             onQuickBoostClick = {
                                 coroutineScope.launch {
                                     dashboardListState.animateScrollToItem(quickBoostScrollIndex)
@@ -435,7 +444,7 @@ fun DashboardScreen(
                     }
                 }
 
-                // 3. FOUR SHORTCUTS DOCK (Game Space, Boost Center, Insights, HUD)
+                // 3. COMPACT GAMING TOOLS SHORTCUTS (Game Space, Boost Center, Insights, HUD)
                 item {
                     ZeroXShortcutDockCard(
                         isHudRunning = isOverlayRunning,
@@ -446,7 +455,7 @@ fun DashboardScreen(
                     )
                 }
 
-                // 4. COMPACT TELEMETRY (Battery / Temp / Ping) + GAMING MODE ROW
+                // 4. MINIMAL TELEMETRY (Battery / Temp / Ping) + GAMING MODE ROW
                 item {
                     ZeroXTelemetryAndModeRow(
                         stats = stats,
@@ -457,12 +466,14 @@ fun DashboardScreen(
                     )
                 }
 
-                // 5. MY GAMES SHOWCASE ROW
+                // 5. MY GAMES LIBRARY (Search, Filter Chips, Poster Artwork Cards, + Add Game)
                 item {
-                    ZeroXMyGamesSection(
+                    ZeroXLauncherLibrarySection(
                         installedGames = installedGames,
                         context = context,
                         onLaunchGame = onLaunchGame,
+                        onOpenGameDetails = onOpenGameDetails,
+                        onToggleFavorite = onToggleGameFavorite,
                         onNavigateToGamingSpace = onNavigateToGamingSpace
                     )
                 }

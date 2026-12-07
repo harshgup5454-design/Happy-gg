@@ -53,6 +53,7 @@ fun ToolsHubScreen(
     onNavigateToLab: () -> Unit,
     onNavigateToDeviceControl: () -> Unit,
     onNavigateToSmartGaming: () -> Unit = {},
+    onNavigateToGamePreparation: () -> Unit = {},
     onNavigateToPremium: () -> Unit = {}
 ) {
     val adState by adManager.adState.collectAsState()
@@ -96,6 +97,64 @@ fun ToolsHubScreen(
                         }
                     } else null
                 )
+            }
+
+            item {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 64.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(onClick = onNavigateToGamePreparation)
+                        .testTag("tools_hub_game_preparation_card"),
+                    shape = RoundedCornerShape(16.dp),
+                    color = SurfaceTitanium,
+                    border = BorderStroke(1.dp, ZeroXAccent.copy(alpha = 0.48f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(ZeroXAccent.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FlashOn,
+                                contentDescription = "ZeroX Game Preparation",
+                                tint = ZeroXAccentBright,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Game Preparation",
+                                fontFamily = SpaceGroteskFontFamily,
+                                color = TextPrimary,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "One-Tap Gaming Setup · Reversible DND, brightness & timeout",
+                                color = MetallicSilverMuted,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = "Open Game Preparation",
+                            tint = MetallicSilver
+                        )
+                    }
+                }
             }
 
             item {

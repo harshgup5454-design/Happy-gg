@@ -44,7 +44,9 @@ object SessionRestorationCoordinator {
         database: GameBoostDatabase
     ): RestoreResult {
         val appContext = context.applicationContext
-        return DeviceControlEngine.restoreOriginalSettingsDetailed(appContext, database)
+        val result = DeviceControlEngine.restoreOriginalSettingsDetailed(appContext, database)
+        GamePreparationManager.onSessionRestored(appContext, result)
+        return result
     }
 
     /**

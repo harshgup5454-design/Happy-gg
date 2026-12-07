@@ -19,7 +19,9 @@ enum class BaselineOwner {
     /** Active gaming session launched in lightweight No-HUD mode. */
     NO_HUD_SESSION,
     /** Active standalone Autopilot gaming session. */
-    AUTOPILOT_SESSION
+    AUTOPILOT_SESSION,
+    /** Reversible settings applied via ZeroX Game Preparation — One-Tap Gaming Setup. */
+    GAME_PREPARATION
 }
 
 /**

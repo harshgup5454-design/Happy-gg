@@ -26,7 +26,9 @@ data class OverlayConfig(
     // Gate 0 Stage 7: Optional No-HUD gaming launch mode (no overlay, benchmark, or continuous polling)
     val noHudModeEnabled: Boolean = false,
     // Gate 0 Stage 7: Explicit opt-in for SMOOTHNESS_FOCUS 204/255 (~80%) brightness lock (default: Keep Current)
-    val smoothnessBrightnessOptIn: Boolean = false
+    val smoothnessBrightnessOptIn: Boolean = false,
+    // Configurable low-battery threshold for automatic telemetry/probe/Wi-Fi-lock backoff (default: 30%)
+    val lowBatteryThresholdPercent: Int = 30
 )
 
 object OverlayPreferences {
@@ -49,6 +51,7 @@ object OverlayPreferences {
     private const val KEY_LIVE_PING_ALERTS = "live_ping_alerts_enabled"
     private const val KEY_NO_HUD_MODE = "no_hud_mode_enabled"
     private const val KEY_SMOOTHNESS_BRIGHTNESS_OPT_IN = "smoothness_brightness_opt_in"
+    private const val KEY_LOW_BATTERY_THRESHOLD = "low_battery_threshold_percent"
 
     private val _config = MutableStateFlow(OverlayConfig())
     val config: StateFlow<OverlayConfig> = _config.asStateFlow()
@@ -77,7 +80,8 @@ object OverlayPreferences {
                 edgeTouchGuardWidthDp = prefs.getInt(KEY_EDGE_GUARD_WIDTH, 14).coerceIn(10, 24),
                 livePingAlertsEnabled = prefs.getBoolean(KEY_LIVE_PING_ALERTS, false),
                 noHudModeEnabled = prefs.getBoolean(KEY_NO_HUD_MODE, false),
-                smoothnessBrightnessOptIn = prefs.getBoolean(KEY_SMOOTHNESS_BRIGHTNESS_OPT_IN, false)
+                smoothnessBrightnessOptIn = prefs.getBoolean(KEY_SMOOTHNESS_BRIGHTNESS_OPT_IN, false),
+                lowBatteryThresholdPercent = prefs.getInt(KEY_LOW_BATTERY_THRESHOLD, 30).coerceIn(10, 50)
             )
             loaded = true
         } catch (_: Exception) {}
@@ -107,6 +111,7 @@ object OverlayPreferences {
                 .putBoolean(KEY_LIVE_PING_ALERTS, updated.livePingAlertsEnabled)
                 .putBoolean(KEY_NO_HUD_MODE, updated.noHudModeEnabled)
                 .putBoolean(KEY_SMOOTHNESS_BRIGHTNESS_OPT_IN, updated.smoothnessBrightnessOptIn)
+                .putInt(KEY_LOW_BATTERY_THRESHOLD, updated.lowBatteryThresholdPercent.coerceIn(10, 50))
                 .apply()
         } catch (_: Exception) {}
     }

@@ -54,6 +54,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ads.GoogleAdMobManager
+import com.example.ads.InterstitialAdManager
+import com.example.ads.InterstitialEligibilityContext
 import com.example.billing.GooglePlayBillingManager
 import com.example.companion.GamingCompanionNotifier
 import com.example.companion.GamingCompanionPreferences
@@ -77,7 +79,7 @@ sealed class Screen(
     object Dashboard : Screen("dashboard", "Home", Icons.Outlined.Home, Icons.Filled.Home)
     object Profiles : Screen("space", "Games", Icons.Outlined.SportsEsports, Icons.Filled.SportsEsports)
     object Tools : Screen("tools", "Tools", Icons.Outlined.Build, Icons.Filled.Build)
-    object Reports : Screen("reports", "Reports", Icons.Outlined.Assessment, Icons.Filled.Assessment)
+    object Reports : Screen("reports", "Insights", Icons.Outlined.Assessment, Icons.Filled.Assessment)
     object Premium : Screen("premium", "Pro", Icons.Outlined.Stars, Icons.Filled.Stars)
     object Settings : Screen("settings", "Settings", Icons.Outlined.Settings, Icons.Filled.Settings)
 
@@ -90,6 +92,10 @@ sealed class Screen(
     object SmartGaming : Screen("smart_gaming", "Smart Gaming", Icons.Default.Gamepad)
     object PermissionCenter : Screen("permission_center", "Permissions", Icons.Default.Security)
     object GamingSession : Screen("gaming_session", "Session", Icons.Default.FlashOn)
+    object GameDetail : Screen("game_detail/{gameId}", "Game Details", Icons.Default.SportsEsports) {
+        fun createRoute(gameId: String): String = "game_detail/${android.net.Uri.encode(gameId)}"
+    }
+    object GamePreparation : Screen("game_preparation", "Game Preparation", Icons.Default.FlashOn)
     object About : Screen("about", "About", Icons.Default.Info)
     object HelpFaq : Screen("help_faq", "Help", Icons.AutoMirrored.Filled.HelpOutline)
     object Profile : Screen("profile", "Profile", Icons.Default.Person)
@@ -132,6 +138,35 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    companion object {
+        internal fun shouldTrimTransientCaches(level: Int): Boolean =
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+                level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+
+        internal fun trimTransientCachesForMemoryLevel(level: Int): Boolean {
+            if (!shouldTrimTransientCaches(level)) return false
+            GameSpaceManager.clearIconCache()
+            DeviceMonitor.invalidateCache()
+            return true
+        }
+    }
+
+    override fun onPause() {
+        DeviceControlEngine.clearSustainedPerformanceMode(this)
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        DeviceControlEngine.clearSustainedPerformanceMode(this)
+        super.onDestroy()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        trimTransientCachesForMemoryLevel(level)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -150,6 +185,13 @@ class MainActivity : ComponentActivity() {
                 var isOnboardingCompleted by remember {
                     mutableStateOf(OnboardingPreferences.isCompleted(applicationContext))
                 }
+                var showGamePrepIntro by rememberSaveable {
+                    mutableStateOf(
+                        (!isRunningUnderRobolectric() || GamePreparationManager.allowIntroInRobolectricForTesting) &&
+                            GamePreparationManager.shouldShowFirstTimeIntro(applicationContext)
+                    )
+                }
+                var openGamePrepConfirmOnEnter by rememberSaveable { mutableStateOf(false) }
 
                 LaunchedEffect(Unit) {
                     GooglePlayBillingManager.initialize(applicationContext)
@@ -192,6 +234,7 @@ class MainActivity : ComponentActivity() {
                         when (event) {
                             Lifecycle.Event.ON_RESUME -> {
                                 GamingOverlayService.setAppForeground(true)
+                                InterstitialAdManager.onAppForegrounded()
                                 GooglePlayBillingManager.onAppForegrounded()
                                 viewModel.refreshStats(applicationContext)
                                 viewModel.refreshDeviceControlData(applicationContext)
@@ -199,6 +242,22 @@ class MainActivity : ComponentActivity() {
                                 val online = GoogleAdMobManager.refreshNetworkStatus(applicationContext)
                                 if (online && !GoogleAdMobManager.adState.value.canRequestAds) {
                                     GoogleAdMobManager.startConsentAndSdkFlow(this@MainActivity)
+                                } else if (online && GoogleAdMobManager.adState.value.isSdkInitialized) {
+                                    InterstitialAdManager.preloadIfEligible(
+                                        context = applicationContext,
+                                        eligibilityContext = InterstitialEligibilityContext(
+                                            isPremium = MembershipManager.isPremium(),
+                                            isGamingSessionActive = viewModel.isBenchmarking.value || viewModel.autopilotState.value.isSessionActive,
+                                            isAutopilotSessionActive = viewModel.autopilotState.value.isSessionActive,
+                                            isBenchmarking = viewModel.isBenchmarking.value,
+                                            isNoHudSessionActive = viewModel.isNoHudSessionActive.value,
+                                            isOverlayHudRunning = GamingOverlayService.isServiceRunning.value,
+                                            isRestoringSession = viewModel.isRestoringSession.value,
+                                            isPermissionOrDialogActive = viewModel.sessionLaunchPrompt.value != null || !isOnboardingCompleted,
+                                            isAppInForeground = true,
+                                            thermalSeverity = viewModel.protectionStatus.value.overallSeverity
+                                        )
+                                    )
                                 }
                                 if (GamingOverlayService.consumePendingAimTrainerOnReturn()) {
                                     pendingAimTabState.intValue = GamingOverlayService.AIM_TAB_TRAINER
@@ -207,6 +266,7 @@ class MainActivity : ComponentActivity() {
                             }
                             Lifecycle.Event.ON_PAUSE -> {
                                 GamingOverlayService.setAppForeground(false)
+                                InterstitialAdManager.onAppBackgrounded()
                                 viewModel.stopSmartAimSensors()
                                 viewModel.releaseTransientUiCaches()
                             }
@@ -216,6 +276,7 @@ class MainActivity : ComponentActivity() {
                     lifecycleOwner.lifecycle.addObserver(observer)
                     onDispose {
                         GamingOverlayService.setAppForeground(false)
+                        InterstitialAdManager.onAppBackgrounded()
                         viewModel.stopSmartAimSensors()
                         lifecycleOwner.lifecycle.removeObserver(observer)
                     }
@@ -234,6 +295,7 @@ class MainActivity : ComponentActivity() {
                 val deviceStats by viewModel.deviceStats.collectAsStateWithLifecycle()
                 val networkStats by viewModel.networkStats.collectAsStateWithLifecycle()
                 val gameProfiles by viewModel.gameProfiles.collectAsStateWithLifecycle()
+                val gamePreparationState by viewModel.gamePreparationState.collectAsStateWithLifecycle()
                 val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
                 val isLoadingApps by viewModel.isLoadingApps.collectAsStateWithLifecycle()
                 val savedProfiles by viewModel.savedProfiles.collectAsStateWithLifecycle()
@@ -279,18 +341,90 @@ class MainActivity : ComponentActivity() {
                 val sessionLaunchPrompt by viewModel.sessionLaunchPrompt.collectAsStateWithLifecycle()
                 val pendingRecoveryState by viewModel.pendingRecoveryState.collectAsStateWithLifecycle()
                 val isNoHudSessionActive by viewModel.isNoHudSessionActive.collectAsStateWithLifecycle()
+                val isRestoringSession by viewModel.isRestoringSession.collectAsStateWithLifecycle()
                 val entitlement by MembershipManager.entitlement.collectAsStateWithLifecycle()
+                val adManagerState by GoogleAdMobManager.adState.collectAsStateWithLifecycle()
 
                 LaunchedEffect(Unit) {
                     viewModel.refreshUsageAccessStatus(applicationContext)
                     viewModel.checkPendingRecoveryOnResume(applicationContext)
                 }
 
-                LaunchedEffect(isBenchmarking, autopilotState.isSessionActive, isLabRunning) {
-                    DeviceControlEngine.applySustainedPerformanceMode(
-                        this@MainActivity,
-                        isBenchmarking || autopilotState.isSessionActive || isLabRunning
-                    )
+                LaunchedEffect(
+                    adManagerState.canRequestAds,
+                    adManagerState.isSdkInitialized,
+                    adManagerState.isNetworkAvailable,
+                    entitlement.isPremium
+                ) {
+                    if (entitlement.isPremium) {
+                        InterstitialAdManager.clearLoadedAd()
+                    } else if (adManagerState.canRequestAds &&
+                        adManagerState.isSdkInitialized &&
+                        adManagerState.isNetworkAvailable
+                    ) {
+                        InterstitialAdManager.preloadIfEligible(
+                            context = applicationContext,
+                            eligibilityContext = InterstitialEligibilityContext(
+                                isPremium = false,
+                                isGamingSessionActive = isBenchmarking || autopilotState.isSessionActive,
+                                isAutopilotSessionActive = autopilotState.isSessionActive,
+                                isBenchmarking = isBenchmarking,
+                                isNoHudSessionActive = isNoHudSessionActive,
+                                isOverlayHudRunning = GamingOverlayService.isServiceRunning.value,
+                                isRestoringSession = isRestoringSession,
+                                isPermissionOrDialogActive = sessionLaunchPrompt != null || !isOnboardingCompleted,
+                                isAppInForeground = true,
+                                thermalSeverity = protectionStatus.overallSeverity
+                            )
+                        )
+                    }
+                }
+
+                fun buildStartSessionInterstitialContext(
+                    extraPermissionOrDialogActive: Boolean = false
+                ): InterstitialEligibilityContext = InterstitialEligibilityContext(
+                    isPremium = entitlement.isPremium,
+                    isGamingSessionActive = isBenchmarking || autopilotState.isSessionActive,
+                    isAutopilotSessionActive = autopilotState.isSessionActive,
+                    isBenchmarking = isBenchmarking,
+                    isNoHudSessionActive = isNoHudSessionActive,
+                    isOverlayHudRunning = GamingOverlayService.isServiceRunning.value,
+                    isRestoringSession = isRestoringSession,
+                    isPermissionOrDialogActive = extraPermissionOrDialogActive ||
+                        sessionLaunchPrompt != null ||
+                        showGamePrepIntro ||
+                        !isOnboardingCompleted,
+                    isAppInForeground = true,
+                    thermalSeverity = protectionStatus.overallSeverity
+                )
+
+                val shouldEnableSustained = isBenchmarking || autopilotState.isSessionActive || isLabRunning
+                DisposableEffect(lifecycleOwner, shouldEnableSustained) {
+                    if (shouldEnableSustained &&
+                        lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                    ) {
+                        DeviceControlEngine.applySustainedPerformanceMode(this@MainActivity, true)
+                    } else if (!shouldEnableSustained) {
+                        DeviceControlEngine.clearSustainedPerformanceMode(this@MainActivity)
+                    }
+                    val observer = LifecycleEventObserver { _, event ->
+                        when (event) {
+                            Lifecycle.Event.ON_RESUME -> {
+                                if (shouldEnableSustained) {
+                                    DeviceControlEngine.applySustainedPerformanceMode(this@MainActivity, true)
+                                }
+                            }
+                            Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                                DeviceControlEngine.clearSustainedPerformanceMode(this@MainActivity)
+                            }
+                            else -> Unit
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose {
+                        lifecycleOwner.lifecycle.removeObserver(observer)
+                        DeviceControlEngine.clearSustainedPerformanceMode(this@MainActivity)
+                    }
                 }
 
                 val activeProfileShort = when (autopilotState.activeProfile) {
@@ -316,6 +450,8 @@ class MainActivity : ComponentActivity() {
                             networkStats = networkStats,
                             overlayConfig = overlayConfig,
                             autopilotStatusLabel = when {
+                                autopilotState.isSessionActive && autopilotState.isLowBatteryBackoffActive ->
+                                    "Profile: ${autopilotState.activeProfile.displayName} • Eco Backoff"
                                 autopilotState.isSessionActive -> "Profile: ${autopilotState.activeProfile.displayName}"
                                 autopilotState.isAutopilotEnabled -> "Profile Armed"
                                 else -> "Manual Control"
@@ -385,7 +521,7 @@ class MainActivity : ComponentActivity() {
                                             val navCenterItem = remember {
                                                 ZeroXBottomNavItem(
                                                     route = Screen.Tools.route,
-                                                    label = "Boost Center",
+                                                    label = "Tools",
                                                     icon = Screen.Tools.icon,
                                                     selectedIcon = Screen.Tools.selectedIcon
                                                 )
@@ -394,7 +530,7 @@ class MainActivity : ComponentActivity() {
                                                 listOf(
                                                     ZeroXBottomNavItem(
                                                         route = Screen.Reports.route,
-                                                        label = "Stats",
+                                                        label = "Insights",
                                                         icon = Icons.Outlined.BarChart,
                                                         selectedIcon = Icons.Filled.BarChart
                                                     ),
@@ -549,15 +685,36 @@ class MainActivity : ComponentActivity() {
                                             onLaunchGame = { game ->
                                                 viewModel.launchGame(applicationContext, game, true)
                                             },
+                                            onOpenGameDetails = { game ->
+                                                navController.navigate(Screen.GameDetail.createRoute(game.id)) {
+                                                    launchSingleTop = true
+                                                }
+                                            },
+                                            onToggleGameFavorite = { game ->
+                                                viewModel.toggleGameFavorite(game.id)
+                                            },
                                             onStartGamingSession = { selectedProfile, gameTitle, profileType, allowWithoutOverlay, allowWithoutLaunch ->
-                                                viewModel.startGamingSessionWithOverlay(
-                                                    context = applicationContext,
-                                                    selectedProfile = selectedProfile,
-                                                    selectedGameTitle = gameTitle,
-                                                    profileType = profileType,
-                                                    allowWithoutOverlay = allowWithoutOverlay,
-                                                    allowWithoutGameLaunch = allowWithoutLaunch
-                                                )
+                                                val hasOverlayPerm = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.M ||
+                                                    android.provider.Settings.canDrawOverlays(applicationContext)
+                                                val willShowPermissionPrompt = !overlayConfig.noHudModeEnabled &&
+                                                    !allowWithoutOverlay &&
+                                                    !hasOverlayPerm
+                                                val fromPromptDialog = allowWithoutOverlay || allowWithoutLaunch
+                                                InterstitialAdManager.showIfReadyAndContinue(
+                                                    activity = this@MainActivity,
+                                                    eligibilityContext = buildStartSessionInterstitialContext(
+                                                        extraPermissionOrDialogActive = fromPromptDialog || willShowPermissionPrompt
+                                                    )
+                                                ) {
+                                                    viewModel.startGamingSessionWithOverlay(
+                                                        context = applicationContext,
+                                                        selectedProfile = selectedProfile,
+                                                        selectedGameTitle = gameTitle,
+                                                        profileType = profileType,
+                                                        allowWithoutOverlay = allowWithoutOverlay,
+                                                        allowWithoutGameLaunch = allowWithoutLaunch
+                                                    )
+                                                }
                                             },
                                             onToggleNoHudMode = { enabled ->
                                                 viewModel.updateOverlayConfig(applicationContext) {
@@ -664,14 +821,19 @@ class MainActivity : ComponentActivity() {
                                                 viewModel.setAutopilotProfile(profile)
                                             },
                                             onStartSession = {
-                                                viewModel.startBenchmarkSession(
-                                                    context = applicationContext,
-                                                    label = "Live Session",
-                                                    gameTitle = autopilotState.targetGameTitle.ifBlank { "Global Gaming Mode" },
-                                                    graphicsSettings = autopilotState.activeProfile.displayName,
-                                                    fpsSource = "PowerManager Thermal Telemetry",
-                                                    testNotes = "Started from Gaming Session HUD"
-                                                )
+                                                InterstitialAdManager.showIfReadyAndContinue(
+                                                    activity = this@MainActivity,
+                                                    eligibilityContext = buildStartSessionInterstitialContext()
+                                                ) {
+                                                    viewModel.startBenchmarkSession(
+                                                        context = applicationContext,
+                                                        label = "Live Session",
+                                                        gameTitle = autopilotState.targetGameTitle.ifBlank { "Global Gaming Mode" },
+                                                        graphicsSettings = autopilotState.activeProfile.displayName,
+                                                        fpsSource = "PowerManager Thermal Telemetry",
+                                                        testNotes = "Started from Gaming Session HUD"
+                                                    )
+                                                }
                                             },
                                             onStopAndSaveSession = { avgFps, minFps ->
                                                 viewModel.stopBenchmarkSession(applicationContext, avgFps, minFps)
@@ -696,6 +858,12 @@ class MainActivity : ComponentActivity() {
                                             onNavigateToLab = { navController.navigate(Screen.BenchmarkLab.route) },
                                             onNavigateToDeviceControl = { navController.navigate(Screen.DeviceControl.route) },
                                             onNavigateToSmartGaming = { navController.navigate(Screen.SmartGaming.route) },
+                                            onNavigateToGamePreparation = {
+                                                openGamePrepConfirmOnEnter = false
+                                                navController.navigate(Screen.GamePreparation.route) {
+                                                    launchSingleTop = true
+                                                }
+                                            },
                                             onNavigateToPremium = { navController.navigate(Screen.Premium.route) }
                                         )
                                     }
@@ -745,14 +913,19 @@ class MainActivity : ComponentActivity() {
                                                 viewModel.selectAutopilotGame(game)
                                             },
                                             onStartSession = { profile ->
-                                                autopilotPermFeedback = null
-                                                viewModel.startAutopilotSession(applicationContext, profile) { missingPerm ->
-                                                    val friendly = when (missingPerm) {
-                                                        "android.permission.WRITE_SETTINGS" -> "Modify System Settings"
-                                                        "android.permission.ACCESS_NOTIFICATION_POLICY" -> "Do Not Disturb Access"
-                                                        else -> missingPerm
+                                                InterstitialAdManager.showIfReadyAndContinue(
+                                                    activity = this@MainActivity,
+                                                    eligibilityContext = buildStartSessionInterstitialContext()
+                                                ) {
+                                                    autopilotPermFeedback = null
+                                                    viewModel.startAutopilotSession(applicationContext, profile) { missingPerm ->
+                                                        val friendly = when (missingPerm) {
+                                                            "android.permission.WRITE_SETTINGS" -> "Modify System Settings"
+                                                            "android.permission.ACCESS_NOTIFICATION_POLICY" -> "Do Not Disturb Access"
+                                                            else -> missingPerm
+                                                        }
+                                                        autopilotPermFeedback = "Optional permission '$friendly' not granted — remaining authorized adjustments applied. Expand Official Android Permissions Status below to enable."
                                                     }
-                                                    autopilotPermFeedback = "Optional permission '$friendly' not granted — remaining authorized adjustments applied. Expand Official Android Permissions Status below to enable."
                                                 }
                                             },
                                             onStopSession = {
@@ -990,12 +1163,117 @@ class MainActivity : ComponentActivity() {
                                             }
                                         )
                                     }
+                                    composable(Screen.GameDetail.route) { backStackEntry ->
+                                        val encodedId = backStackEntry.arguments?.getString("gameId").orEmpty()
+                                        val gameId = android.net.Uri.decode(encodedId)
+                                        val selectedGame = gameProfiles.firstOrNull { it.id == gameId }
+                                        val isHudRunning by GamingOverlayService.isServiceRunning.collectAsStateWithLifecycle()
+                                        GameDetailScreen(
+                                            game = selectedGame,
+                                            recordedSessions = benchmarkSessions,
+                                            noHudModeEnabled = overlayConfig.noHudModeEnabled,
+                                            isHudRunning = isHudRunning,
+                                            onLaunchGame = { target ->
+                                                InterstitialAdManager.showIfReadyAndContinue(
+                                                    activity = this@MainActivity,
+                                                    eligibilityContext = buildStartSessionInterstitialContext()
+                                                ) {
+                                                    viewModel.launchGame(applicationContext, target, true)
+                                                }
+                                            },
+                                            onToggleFavorite = { target ->
+                                                viewModel.toggleGameFavorite(target.id)
+                                            },
+                                            onSelectPerformanceMode = { target, mode ->
+                                                viewModel.updateGameProfile(target.id, mode, target.fpsLock)
+                                            },
+                                            onOpenHudSettings = {
+                                                navController.navigate(Screen.Settings.route) {
+                                                    launchSingleTop = true
+                                                }
+                                            },
+                                            onRemoveFromLibrary = { target ->
+                                                viewModel.deleteGameProfilePermanently(target.id)
+                                                navController.popBackStack()
+                                            },
+                                            onBackClick = { navController.popBackStack() }
+                                        )
+                                    }
+                                    composable(Screen.GamePreparation.route) {
+                                        val openConfirmNow = openGamePrepConfirmOnEnter
+                                        LaunchedEffect(openConfirmNow) {
+                                            if (openConfirmNow) {
+                                                openGamePrepConfirmOnEnter = false
+                                            }
+                                        }
+                                        GamePreparationScreen(
+                                            uiState = gamePreparationState,
+                                            availableGames = gameProfiles,
+                                            noHudModeEnabled = overlayConfig.noHudModeEnabled,
+                                            openConfirmationInitially = openConfirmNow,
+                                            onRefreshSnapshot = {
+                                                viewModel.refreshGamePreparationSnapshot(applicationContext)
+                                            },
+                                            onUpdateConfig = { transform ->
+                                                viewModel.updateGamePreparationConfig(applicationContext, transform)
+                                            },
+                                            onConfirmApply = {
+                                                viewModel.applyGamePreparation(applicationContext)
+                                            },
+                                            onRestoreSettings = {
+                                                viewModel.restoreGamePreparation(applicationContext)
+                                            },
+                                            onLaunchGame = { target ->
+                                                InterstitialAdManager.showIfReadyAndContinue(
+                                                    activity = this@MainActivity,
+                                                    eligibilityContext = buildStartSessionInterstitialContext()
+                                                ) {
+                                                    viewModel.launchGame(applicationContext, target, true)
+                                                }
+                                            },
+                                            onOpenDndSettings = {
+                                                GamePreparationManager.openDndAccessSettings(this@MainActivity)
+                                            },
+                                            onOpenWriteSettings = {
+                                                GamePreparationManager.openWriteSettingsScreen(this@MainActivity)
+                                            },
+                                            onOpenDeveloperOptions = {
+                                                GamePreparationManager.openDeveloperOptions(this@MainActivity)
+                                            },
+                                            onBackClick = { navController.popBackStack() }
+                                        )
+                                    }
                                             }
                                         }
                                     }
                                 }
                             }
                         }
+                    }
+
+                    if (isOnboardingCompleted && !showSplash && showGamePrepIntro) {
+                        GamePreparationIntroDialog(
+                            onPrepareMyPhone = {
+                                GamePreparationManager.setIntroCompleted(applicationContext, true)
+                                showGamePrepIntro = false
+                                openGamePrepConfirmOnEnter = true
+                                navController.navigate(Screen.GamePreparation.route) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onCustomizeSettings = {
+                                GamePreparationManager.setIntroCompleted(applicationContext, true)
+                                showGamePrepIntro = false
+                                openGamePrepConfirmOnEnter = false
+                                navController.navigate(Screen.GamePreparation.route) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onSkipForNow = {
+                                GamePreparationManager.setIntroCompleted(applicationContext, true)
+                                showGamePrepIntro = false
+                            }
+                        )
                     }
 
                     SplashTransitionOverlay(

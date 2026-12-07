@@ -82,6 +82,7 @@ data class ProfileApplyResult(
     val autoRotateApplied: Boolean = false,
     val dndApplied: Boolean = false,
     val wifiLockHeld: Boolean = false,
+    val wifiLockDeferredForBattery: Boolean = false,
     val failedOperations: List<String> = emptyList()
 )
 
@@ -112,6 +113,19 @@ object DeviceControlEngine {
 
     @VisibleForTesting
     internal var restoreOrderHook: ((String) -> Unit)? = null
+
+    @VisibleForTesting
+    internal var systemIntWriteOverrideForTesting: ((String, Int) -> Boolean)? = null
+
+    private fun putSystemInt(cr: android.content.ContentResolver, key: String, value: Int): Boolean {
+        val override = systemIntWriteOverrideForTesting
+        return override?.invoke(key, value) ?: Settings.System.putInt(cr, key, value)
+    }
+
+    data class CustomPreparationApplyResult(
+        val results: List<GamePreparationSettingResult>,
+        val hasRestorableBaseline: Boolean
+    )
 
     @VisibleForTesting
     internal fun isWifiLockHeldForTesting(): Boolean = wifiLock?.isHeld == true
@@ -251,19 +265,44 @@ object DeviceControlEngine {
         )
     }
 
+    @Volatile
+    private var sustainedPerformanceActive: Boolean = false
+
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    internal var sustainedPerformanceSupportOverrideForTesting: Boolean? = null
+
+    fun isSustainedPerformanceModeActive(): Boolean = sustainedPerformanceActive
+
     fun applySustainedPerformanceMode(activity: android.app.Activity?, enabled: Boolean): Boolean {
         if (activity == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
         return try {
             val pm = activity.getSystemService(Context.POWER_SERVICE) as? PowerManager
-            if (pm?.isSustainedPerformanceModeSupported == true) {
+            val supported = sustainedPerformanceSupportOverrideForTesting
+                ?: (pm?.isSustainedPerformanceModeSupported == true)
+            if (supported) {
                 activity.window?.setSustainedPerformanceMode(enabled)
+                sustainedPerformanceActive = enabled
                 true
             } else {
+                if (!enabled) sustainedPerformanceActive = false
                 false
             }
         } catch (_: Exception) {
+            if (!enabled) sustainedPerformanceActive = false
             false
         }
+    }
+
+    /**
+     * Safely disables window-scoped sustained performance mode if previously enabled by ZeroX
+     * (e.g., on Activity ON_PAUSE / ON_DESTROY or session exit).
+     */
+    fun clearSustainedPerformanceMode(activity: android.app.Activity?): Boolean {
+        if (!sustainedPerformanceActive) return false
+        val cleared = applySustainedPerformanceMode(activity, false)
+        sustainedPerformanceActive = false
+        return cleared
     }
 
     private fun detectOemGamingSpace(context: Context): OemGamingSpaceInfo? {
@@ -640,12 +679,20 @@ object DeviceControlEngine {
                 dndFilter = appliedDndFilter
             )
 
-            // 4. Wi-Fi Low Latency Lock (verify actual lock acquisition)
+            // 4. Wi-Fi Low Latency Lock (process-scoped ZeroX lock only; never modifies user Wi-Fi settings)
+            var wifiLockDeferred = false
             if (profile.enableWifiLock) {
-                wifiLockHeld = acquireWifiLock(context)
-                if (!wifiLockHeld) {
-                    allApplied = false
-                    failedOps.add("Wi-Fi Low-Latency Lock")
+                val shouldDeferLock = shouldDeferWifiLockForPower(context)
+                if (shouldDeferLock) {
+                    releaseWifiLock()
+                    wifiLockHeld = false
+                    wifiLockDeferred = true
+                } else {
+                    wifiLockHeld = acquireWifiLock(context)
+                    if (!wifiLockHeld) {
+                        allApplied = false
+                        failedOps.add("Wi-Fi Low-Latency Lock")
+                    }
                 }
             } else {
                 releaseWifiLock()
@@ -661,6 +708,7 @@ object DeviceControlEngine {
                 autoRotateApplied = autoRotateApplied,
                 dndApplied = dndApplied,
                 wifiLockHeld = wifiLockHeld,
+                wifiLockDeferredForBattery = wifiLockDeferred,
                 failedOperations = failedOps.distinct()
             )
             }
@@ -677,6 +725,324 @@ object DeviceControlEngine {
         }
 
         return result
+    }
+
+    /**
+     * Applies user-selected settings from [GamePreparationConfig] under the single
+     * [SystemSettingsLock.mutex] and persists originals into the shared Room
+     * `SavedSystemStateEntity("original_state")` so [SessionRestorationCoordinator]
+     * remains the sole restoration owner across Quick Boost, Autopilot, and Game Preparation.
+     */
+    suspend fun applyCustomPreparationSettings(
+        context: Context,
+        database: GameBoostDatabase,
+        config: GamePreparationConfig
+    ): CustomPreparationApplyResult = withContext(Dispatchers.IO) {
+        SystemSettingsLock.mutex.withLock {
+            val safe = config.normalized()
+            val qbHandoff = QuickBoostEngine.consumeOriginalsForProfileHandoff(context)
+            val currentState = getCurrentControlState(context)
+            val existingTargets = readAppliedTargets(context)
+            val dao = database.deviceControlDao()
+            val existingSavedState = dao.getSavedSystemState()
+
+            val canWrite = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) Settings.System.canWrite(context) else true
+            } catch (_: Exception) {
+                false
+            }
+            val nm = try {
+                context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            } catch (_: Exception) {
+                null
+            }
+            val isDndSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && nm != null
+            val canDnd = try {
+                if (isDndSupported && nm != null) nm.isNotificationPolicyAccessGranted else false
+            } catch (_: Exception) {
+                false
+            }
+
+            val effOrigBrightnessMode = if (qbHandoff?.brightnessApplied == true && qbHandoff.origBrightnessMode != -1) {
+                qbHandoff.origBrightnessMode
+            } else {
+                currentState.brightnessMode
+            }
+            val effOrigBrightnessLevel = if (qbHandoff?.brightnessApplied == true && qbHandoff.origBrightnessLevel != -1) {
+                qbHandoff.origBrightnessLevel
+            } else {
+                currentState.brightnessLevel
+            }
+            val effOrigDnd = if (qbHandoff?.dndApplied == true && qbHandoff.origDndFilter != -1) {
+                qbHandoff.origDndFilter
+            } else {
+                currentState.dndFilter
+            }
+            val effOrigAutoRotate = if (qbHandoff?.autoRotateApplied == true && qbHandoff.origAutoRotate != -1) {
+                qbHandoff.origAutoRotate
+            } else {
+                currentState.autoRotate
+            }
+
+            val results = mutableListOf<GamePreparationSettingResult>()
+            var appliedBrightnessMode = existingTargets.brightnessMode
+            var appliedBrightnessLevel = existingTargets.brightnessLevel
+            var appliedTimeoutMs = existingTargets.timeoutMs
+            val appliedAutoRotate = existingTargets.autoRotate
+            var appliedDndFilter = existingTargets.dndFilter
+
+            var didApplyBrightness = false
+            var didApplyTimeout = false
+            var didApplyDnd = false
+
+            // A. Do Not Disturb
+            if (safe.enableDnd) {
+                if (!isDndSupported || nm == null) {
+                    results.add(
+                        GamePreparationSettingResult(
+                            key = PreparationSettingKey.DO_NOT_DISTURB,
+                            title = "Do Not Disturb",
+                            summary = "Not supported on this Android version",
+                            status = PreparationSettingStatus.UNSUPPORTED,
+                            detail = "Notification Policy access requires Android 6.0 or newer."
+                        )
+                    )
+                } else if (!canDnd) {
+                    results.add(
+                        GamePreparationSettingResult(
+                            key = PreparationSettingKey.DO_NOT_DISTURB,
+                            title = "Do Not Disturb",
+                            summary = "Notification Policy access required",
+                            status = PreparationSettingStatus.PERMISSION_REQUIRED,
+                            detail = "Grant Do Not Disturb access in Android Settings to mute non-priority interruptions."
+                        )
+                    )
+                } else {
+                    try {
+                        nm.setInterruptionFilter(safe.dndFilter)
+                        appliedDndFilter = safe.dndFilter
+                        didApplyDnd = true
+                        results.add(
+                            GamePreparationSettingResult(
+                                key = PreparationSettingKey.DO_NOT_DISTURB,
+                                title = "Do Not Disturb",
+                                summary = GamePreparationManager.formatDndLabel(safe.dndFilter),
+                                status = PreparationSettingStatus.APPLIED,
+                                detail = "Original state saved (${GamePreparationManager.formatDndLabel(effOrigDnd)})."
+                            )
+                        )
+                    } catch (e: Exception) {
+                        results.add(
+                            GamePreparationSettingResult(
+                                key = PreparationSettingKey.DO_NOT_DISTURB,
+                                title = "Do Not Disturb",
+                                summary = "Could not apply DND filter",
+                                status = PreparationSettingStatus.FAILED,
+                                detail = e.message ?: "System declined Notification Policy change."
+                            )
+                        )
+                    }
+                }
+            } else {
+                results.add(
+                    GamePreparationSettingResult(
+                        key = PreparationSettingKey.DO_NOT_DISTURB,
+                        title = "Do Not Disturb",
+                        summary = "Not selected",
+                        status = PreparationSettingStatus.SKIPPED,
+                        detail = "Kept current notification policy."
+                    )
+                )
+            }
+
+            val cr = context.contentResolver
+
+            // B. Screen Brightness (optional, opt-in)
+            if (safe.adjustBrightness) {
+                if (!canWrite) {
+                    results.add(
+                        GamePreparationSettingResult(
+                            key = PreparationSettingKey.SCREEN_BRIGHTNESS,
+                            title = "Screen Brightness",
+                            summary = "Modify System Settings access required",
+                            status = PreparationSettingStatus.PERMISSION_REQUIRED,
+                            detail = "Grant Modify System Settings permission so ZeroX can adjust and later restore brightness."
+                        )
+                    )
+                } else {
+                    try {
+                        val modeOk = putSystemInt(
+                            cr,
+                            Settings.System.SCREEN_BRIGHTNESS_MODE,
+                            Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+                        )
+                        val levelOk = if (modeOk) {
+                            putSystemInt(cr, Settings.System.SCREEN_BRIGHTNESS, safe.targetBrightnessLevel)
+                        } else {
+                            false
+                        }
+                        if (modeOk && levelOk) {
+                            appliedBrightnessMode = Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+                            appliedBrightnessLevel = safe.targetBrightnessLevel
+                            didApplyBrightness = true
+                            val pct = GamePreparationManager.brightnessToPercent(safe.targetBrightnessLevel)
+                            results.add(
+                                GamePreparationSettingResult(
+                                    key = PreparationSettingKey.SCREEN_BRIGHTNESS,
+                                    title = "Screen Brightness",
+                                    summary = "Manual $pct%",
+                                    status = PreparationSettingStatus.APPLIED,
+                                    detail = "Original brightness saved for restoration."
+                                )
+                            )
+                        } else {
+                            results.add(
+                                GamePreparationSettingResult(
+                                    key = PreparationSettingKey.SCREEN_BRIGHTNESS,
+                                    title = "Screen Brightness",
+                                    summary = "System write declined",
+                                    status = PreparationSettingStatus.FAILED,
+                                    detail = "Android did not accept the brightness update."
+                                )
+                            )
+                        }
+                    } catch (e: Exception) {
+                        results.add(
+                            GamePreparationSettingResult(
+                                key = PreparationSettingKey.SCREEN_BRIGHTNESS,
+                                title = "Screen Brightness",
+                                summary = "Could not update brightness",
+                                status = PreparationSettingStatus.FAILED,
+                                detail = e.message ?: "System write error."
+                            )
+                        )
+                    }
+                }
+            } else {
+                results.add(
+                    GamePreparationSettingResult(
+                        key = PreparationSettingKey.SCREEN_BRIGHTNESS,
+                        title = "Screen Brightness",
+                        summary = "Keep current",
+                        status = PreparationSettingStatus.SKIPPED,
+                        detail = "Current brightness preserved."
+                    )
+                )
+            }
+
+            // C. Screen Timeout
+            if (safe.adjustScreenTimeout) {
+                if (!canWrite) {
+                    results.add(
+                        GamePreparationSettingResult(
+                            key = PreparationSettingKey.SCREEN_TIMEOUT,
+                            title = "Screen Timeout",
+                            summary = "Modify System Settings access required",
+                            status = PreparationSettingStatus.PERMISSION_REQUIRED,
+                            detail = "Grant Modify System Settings permission so ZeroX can adjust and restore screen timeout."
+                        )
+                    )
+                } else {
+                    try {
+                        val ok = putSystemInt(cr, Settings.System.SCREEN_OFF_TIMEOUT, safe.targetTimeoutMs)
+                        if (ok) {
+                            appliedTimeoutMs = safe.targetTimeoutMs
+                            didApplyTimeout = true
+                            results.add(
+                                GamePreparationSettingResult(
+                                    key = PreparationSettingKey.SCREEN_TIMEOUT,
+                                    title = "Screen Timeout",
+                                    summary = GamePreparationManager.formatTimeoutLabel(safe.targetTimeoutMs),
+                                    status = PreparationSettingStatus.APPLIED,
+                                    detail = "Original timeout saved (${GamePreparationManager.formatTimeoutLabel(currentState.screenTimeoutMs)})."
+                                )
+                            )
+                        } else {
+                            results.add(
+                                GamePreparationSettingResult(
+                                    key = PreparationSettingKey.SCREEN_TIMEOUT,
+                                    title = "Screen Timeout",
+                                    summary = "System write declined",
+                                    status = PreparationSettingStatus.FAILED,
+                                    detail = "Android did not accept the timeout update."
+                                )
+                            )
+                        }
+                    } catch (e: Exception) {
+                        results.add(
+                            GamePreparationSettingResult(
+                                key = PreparationSettingKey.SCREEN_TIMEOUT,
+                                title = "Screen Timeout",
+                                summary = "Could not update timeout",
+                                status = PreparationSettingStatus.FAILED,
+                                detail = e.message ?: "System write error."
+                            )
+                        )
+                    }
+                }
+            } else {
+                results.add(
+                    GamePreparationSettingResult(
+                        key = PreparationSettingKey.SCREEN_TIMEOUT,
+                        title = "Screen Timeout",
+                        summary = "Not selected",
+                        status = PreparationSettingStatus.SKIPPED,
+                        detail = "Kept current screen timeout."
+                    )
+                )
+            }
+
+            val recordBrightness = didApplyBrightness || qbHandoff?.brightnessApplied == true
+            val recordTimeout = didApplyTimeout
+            val recordAutoRotate = qbHandoff?.autoRotateApplied == true
+            val recordDnd = didApplyDnd || qbHandoff?.dndApplied == true
+
+            val anyNewBaselineField = recordBrightness || recordTimeout || recordAutoRotate || recordDnd
+            if (anyNewBaselineField) {
+                val now = System.currentTimeMillis()
+                val updatedBaseline = if (existingSavedState == null) {
+                    SavedSystemStateEntity(
+                        id = "original_state",
+                        timestamp = now,
+                        originalBrightnessMode = if (recordBrightness) effOrigBrightnessMode else -1,
+                        originalBrightnessLevel = if (recordBrightness) effOrigBrightnessLevel else -1,
+                        originalScreenTimeoutMs = if (recordTimeout) currentState.screenTimeoutMs else -1,
+                        originalAutoRotate = if (recordAutoRotate) effOrigAutoRotate else -1,
+                        originalDndFilter = if (recordDnd) effOrigDnd else -1,
+                        appliedProfileName = "Game Preparation",
+                        lastAppliedTimestamp = now
+                    )
+                } else {
+                    existingSavedState.copy(
+                        originalBrightnessMode = if (existingSavedState.originalBrightnessMode != -1) existingSavedState.originalBrightnessMode else if (recordBrightness) effOrigBrightnessMode else -1,
+                        originalBrightnessLevel = if (existingSavedState.originalBrightnessLevel != -1) existingSavedState.originalBrightnessLevel else if (recordBrightness) effOrigBrightnessLevel else -1,
+                        originalScreenTimeoutMs = if (existingSavedState.originalScreenTimeoutMs != -1) existingSavedState.originalScreenTimeoutMs else if (recordTimeout) currentState.screenTimeoutMs else -1,
+                        originalAutoRotate = if (existingSavedState.originalAutoRotate != -1) existingSavedState.originalAutoRotate else if (recordAutoRotate) effOrigAutoRotate else -1,
+                        originalDndFilter = if (existingSavedState.originalDndFilter != -1) existingSavedState.originalDndFilter else if (recordDnd) effOrigDnd else -1,
+                        appliedProfileName = existingSavedState.appliedProfileName.ifBlank { "Game Preparation" },
+                        lastAppliedTimestamp = now
+                    )
+                }
+                dao.saveSystemState(updatedBaseline)
+                saveAppliedTargets(
+                    context = context,
+                    brightnessMode = appliedBrightnessMode,
+                    brightnessLevel = appliedBrightnessLevel,
+                    timeoutMs = appliedTimeoutMs,
+                    autoRotate = appliedAutoRotate,
+                    dndFilter = appliedDndFilter
+                )
+                val currentOwner = SessionLifecycleMarker.getProfileBaselineOwner(context)
+                if (currentOwner == BaselineOwner.NONE || currentOwner == BaselineOwner.MANUAL_PROFILE) {
+                    SessionLifecycleMarker.recordProfileBaselineOwner(context, BaselineOwner.GAME_PREPARATION)
+                }
+            }
+
+            CustomPreparationApplyResult(
+                results = results,
+                hasRestorableBaseline = anyNewBaselineField || existingSavedState != null
+            )
+        }
     }
 
     suspend fun restoreOriginalSettings(
@@ -742,14 +1108,14 @@ object DeviceControlEngine {
                     } else {
                         var didRestoreBrightness = false
                         if (savedState.originalBrightnessMode != -1) {
-                            if (Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, savedState.originalBrightnessMode)) {
+                            if (putSystemInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, savedState.originalBrightnessMode)) {
                                 didRestoreBrightness = true
                             } else {
                                 writeFailed = true
                             }
                         }
                         if (savedState.originalBrightnessLevel != -1) {
-                            if (Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, savedState.originalBrightnessLevel)) {
+                            if (putSystemInt(cr, Settings.System.SCREEN_BRIGHTNESS, savedState.originalBrightnessLevel)) {
                                 didRestoreBrightness = true
                             } else {
                                 writeFailed = true
@@ -763,7 +1129,7 @@ object DeviceControlEngine {
                     if (targets.timeoutMs != -1 && currentState.screenTimeoutMs != targets.timeoutMs) {
                         skippedUserModified.add("Screen Timeout")
                     } else {
-                        if (Settings.System.putInt(cr, Settings.System.SCREEN_OFF_TIMEOUT, savedState.originalScreenTimeoutMs)) {
+                        if (putSystemInt(cr, Settings.System.SCREEN_OFF_TIMEOUT, savedState.originalScreenTimeoutMs)) {
                             restoredSettings.add("Screen Timeout")
                         } else {
                             writeFailed = true
@@ -775,7 +1141,7 @@ object DeviceControlEngine {
                     if (targets.autoRotate != -1 && currentState.autoRotate != targets.autoRotate) {
                         skippedUserModified.add("Auto-Rotate")
                     } else {
-                        if (Settings.System.putInt(cr, Settings.System.ACCELEROMETER_ROTATION, savedState.originalAutoRotate)) {
+                        if (putSystemInt(cr, Settings.System.ACCELEROMETER_ROTATION, savedState.originalAutoRotate)) {
                             restoredSettings.add("Auto-Rotate")
                         } else {
                             writeFailed = true
@@ -973,6 +1339,49 @@ object DeviceControlEngine {
             wifiLock = null
             false
         }
+    }
+
+    /**
+     * Checks whether Android Battery Saver is active or battery level is at/below the configured
+     * low-battery threshold so ZeroX can avoid unnecessary Wi-Fi low-latency lock power draw.
+     */
+    internal fun shouldDeferWifiLockForPower(
+        context: Context,
+        thresholdPercent: Int = OverlayPreferences.config.value.lowBatteryThresholdPercent
+    ): Boolean {
+        return try {
+            val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            if (pm?.isPowerSaveMode == true) return true
+            val batteryIntent = context.applicationContext.registerReceiver(
+                null,
+                android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED)
+            ) ?: return false
+            val level = batteryIntent.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
+            val scale = batteryIntent.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, -1)
+            if (level < 0 || scale <= 0) return false
+            val pct = (level * 100) / scale
+            pct <= thresholdPercent.coerceIn(10, 50)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun isWifiLockHeld(): Boolean = try {
+        wifiLock?.isHeld == true
+    } catch (_: Exception) {
+        false
+    }
+
+    /**
+     * Releases ZeroX's own process-scoped WifiManager.WifiLock if currently held.
+     * Never modifies user-configured Android Wi-Fi settings.
+     */
+    fun releaseWifiLockIfHeld(): Boolean {
+        val wasHeld = isWifiLockHeld()
+        if (wasHeld) {
+            releaseWifiLock()
+        }
+        return wasHeld
     }
 
     fun releaseWifiLock() {

@@ -281,7 +281,8 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
         SmartGamingManager.updateSessionTelemetry(
             stats = stats,
             sessionSeconds = _benchmarkSeconds.value,
-            longSessionReminderMinutes = overlayConfig.value.longSessionReminderMinutes
+            longSessionReminderMinutes = overlayConfig.value.longSessionReminderMinutes,
+            precomputedProtection = protection
         )
 
         val netStats = NetworkMonitor.getNetworkStats(context)
@@ -840,11 +841,18 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val isRecoveringPendingBaseline = AtomicBoolean(false)
 
+    private val _gamePreparationState = MutableStateFlow(
+        GamePreparationUiState(config = GamePreparationManager.loadConfig(application))
+    )
+    val gamePreparationState: StateFlow<GamePreparationUiState> = _gamePreparationState.asStateFlow()
+
     private fun hasLiveInProcessSession(): Boolean =
         _isBenchmarking.value ||
             _isNoHudSessionActive.value ||
             SmartGamingManager.autopilotState.value.isSessionActive ||
-            GamingOverlayService.isServiceRunning.value
+            GamingOverlayService.isServiceRunning.value ||
+            (_gamePreparationState.value.isActive &&
+                !SessionLifecycleMarker.isProfileBaselineFromPreviousProcess(getApplication()))
 
     /**
      * Checks Room [SavedSystemStateEntity] and active Quick Boost overrides on startup / ON_RESUME.
@@ -1012,8 +1020,15 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
         _activeMonitoredGame.update { selectedProfile }
         _isNoHudSessionActive.update { true }
 
-        // Ensure no overlay polling, benchmark loop, or ViewModel telemetry flag is active
+        // Ensure no overlay service, overlay polling, benchmark loop, or ViewModel telemetry flag remains active
+        benchmarkJob?.cancel()
+        benchmarkJob = null
+        _isBenchmarking.update { false }
+        _isBenchmarkPollingPaused.update { false }
         GamingOverlayService.setViewModelTelemetryActive(false)
+        if (GamingOverlayService.isServiceRunning.value) {
+            GamingOverlayService.stopOverlay(appContext)
+        }
 
         // Apply only explicitly authorized reversible gaming settings (no continuous monitoring)
         viewModelScope.launch {
@@ -1261,7 +1276,7 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
 
         benchmarkJob = viewModelScope.launch {
             val initialStats = withContext(Dispatchers.IO) {
-                DeviceMonitor.getDeviceStatsCached(context, maxAgeMs = 5_000L)
+                DeviceMonitor.getDeviceStatsCached(context, maxAgeMs = 5_000L, includeThermalHeadroom = false)
             }
             startBatteryLevel = initialStats.batteryLevelPercent
             startThermalStatus = initialStats.powerManagerThermalStatus
@@ -1278,10 +1293,14 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             )
             while (_isBenchmarking.value) {
-                val cadenceMs = SmartGamingManager.autopilotState.value.monitoringIntervalMs.coerceIn(15_000L, 60_000L)
+                val autopilotSnapshot = SmartGamingManager.autopilotState.value
+                val cadenceMs = resolveBenchmarkCadenceMs(
+                    profileIntervalMs = autopilotSnapshot.monitoringIntervalMs,
+                    isLowBatteryBackoff = autopilotSnapshot.isLowBatteryBackoffActive
+                )
                 delay(cadenceMs)
                 val stats = withContext(Dispatchers.IO) {
-                    DeviceMonitor.getDeviceStatsCached(context, maxAgeMs = 5_000L)
+                    DeviceMonitor.getDeviceStatsCached(context, maxAgeMs = 5_000L, includeThermalHeadroom = false)
                 }
                 val net = _networkStats.value
                 val elapsed = ((SystemClock.elapsedRealtime() - activeSessionStartElapsedMs) / 1000L).toInt().coerceAtLeast(_benchmarkSeconds.value + 1)
@@ -1296,7 +1315,8 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
                 SmartGamingManager.updateSessionTelemetry(
                     stats = stats,
                     sessionSeconds = elapsed,
-                    longSessionReminderMinutes = overlayConfig.value.longSessionReminderMinutes
+                    longSessionReminderMinutes = overlayConfig.value.longSessionReminderMinutes,
+                    precomputedProtection = protection
                 )
 
                 currentSnapshots.add(
@@ -1335,10 +1355,14 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
         GamingOverlayService.setViewModelTelemetryActive(true)
         benchmarkJob = viewModelScope.launch {
             while (_isBenchmarking.value) {
-                val cadenceMs = SmartGamingManager.autopilotState.value.monitoringIntervalMs.coerceIn(15_000L, 60_000L)
+                val autopilotSnapshot = SmartGamingManager.autopilotState.value
+                val cadenceMs = resolveBenchmarkCadenceMs(
+                    profileIntervalMs = autopilotSnapshot.monitoringIntervalMs,
+                    isLowBatteryBackoff = autopilotSnapshot.isLowBatteryBackoffActive
+                )
                 delay(cadenceMs)
                 val stats = withContext(Dispatchers.IO) {
-                    DeviceMonitor.getDeviceStatsCached(context, maxAgeMs = 5_000L)
+                    DeviceMonitor.getDeviceStatsCached(context, maxAgeMs = 5_000L, includeThermalHeadroom = false)
                 }
                 val net = _networkStats.value
                 val elapsed = ((SystemClock.elapsedRealtime() - activeSessionStartElapsedMs) / 1000L).toInt()
@@ -1353,7 +1377,8 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
                 SmartGamingManager.updateSessionTelemetry(
                     stats = stats,
                     sessionSeconds = elapsed,
-                    longSessionReminderMinutes = overlayConfig.value.longSessionReminderMinutes
+                    longSessionReminderMinutes = overlayConfig.value.longSessionReminderMinutes,
+                    precomputedProtection = protection
                 )
                 currentSnapshots.add(
                     TelemetrySnapshot(
@@ -1368,6 +1393,14 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             }
         }
+    }
+
+    internal fun resolveBenchmarkCadenceMs(
+        profileIntervalMs: Long,
+        isLowBatteryBackoff: Boolean
+    ): Long {
+        val base = profileIntervalMs.coerceIn(15_000L, 60_000L)
+        return if (isLowBatteryBackoff) maxOf(base, 60_000L).coerceAtMost(90_000L) else base
     }
 
     /**
@@ -1461,7 +1494,7 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             try {
             val endStats = withContext(Dispatchers.IO) {
-                DeviceMonitor.getDeviceStatsCached(context, maxAgeMs = 5_000L)
+                DeviceMonitor.getDeviceStatsCached(context, maxAgeMs = 5_000L, includeThermalHeadroom = false)
             }
             if (currentSnapshots.isEmpty() || (currentSnapshots.lastElapsedSeconds() ?: -1) < actualElapsedSeconds) {
                 currentSnapshots.add(
@@ -1874,6 +1907,164 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun updateOverlayConfig(context: Context, transform: (OverlayConfig) -> OverlayConfig) {
         OverlayPreferences.update(context, transform)
+    }
+
+    // =========================================================================
+    // ZeroX Game Preparation — One-Tap Gaming Setup (Native Android, No AI)
+    // =========================================================================
+
+    fun refreshGamePreparationSnapshot(context: Context) {
+        val appContext = context.applicationContext
+        viewModelScope.launch(Dispatchers.IO) {
+            val config = GamePreparationManager.loadConfig(appContext)
+            val snapshot = GamePreparationManager.captureDeviceSnapshot(appContext)
+            val savedBaseline = try {
+                deviceControlDao.getSavedSystemState() != null
+            } catch (_: Exception) {
+                false
+            }
+            val qbActive = QuickBoostEngine.hasActiveChanges(appContext)
+            val workloadSuspended = GamePreparationManager.readPersistedWorkloadSuspended(appContext)
+            val persistedActive = GamePreparationManager.isPreparationActive(appContext)
+            val hasBaseline = savedBaseline || qbActive
+            _gamePreparationState.update { current ->
+                current.copy(
+                    config = config,
+                    snapshot = snapshot,
+                    hasPendingBaseline = hasBaseline,
+                    isBackgroundWorkloadSuspended = workloadSuspended,
+                    isActive = if (!hasBaseline && !workloadSuspended) false else (current.isActive || persistedActive)
+                )
+            }
+        }
+    }
+
+    fun updateGamePreparationConfig(context: Context, transform: (GamePreparationConfig) -> GamePreparationConfig) {
+        val appContext = context.applicationContext
+        val updated = GamePreparationManager.saveConfig(appContext, transform(_gamePreparationState.value.config))
+        _gamePreparationState.update { it.copy(config = updated) }
+    }
+
+    fun applyGamePreparation(context: Context) {
+        val appContext = context.applicationContext
+        if (_gamePreparationState.value.isApplying || _gamePreparationState.value.isRestoring) return
+        val configToApply = _gamePreparationState.value.config
+        _gamePreparationState.update {
+            it.copy(isApplying = true, lastRestoreResult = null, statusMessage = null)
+        }
+        viewModelScope.launch {
+            try {
+                val applyResult = GamePreparationManager.applyPreparation(
+                    context = appContext,
+                    database = database,
+                    config = configToApply,
+                    onSuspendZeroXWorkload = {
+                        // Pause nonessential ZeroX polling & drop transient UI caches
+                        // without terminating active session tracking or restoration.
+                        pauseBenchmarkPolling()
+                        stopSmartAimSensors()
+                        releaseTransientUiCaches()
+                    }
+                )
+                val refreshedSnapshot = withContext(Dispatchers.IO) {
+                    GamePreparationManager.captureDeviceSnapshot(appContext)
+                }
+                val message = when {
+                    applyResult.appliedCount > 0 ->
+                        "${applyResult.appliedCount} setting${if (applyResult.appliedCount == 1) "" else "s"} applied. Ready to launch your game."
+                    applyResult.results.any { it.status == PreparationSettingStatus.PERMISSION_REQUIRED } ->
+                        "No settings were modified yet. Grant requested Android permissions to apply them."
+                    else ->
+                        "No changes were applied."
+                }
+                _gamePreparationState.update {
+                    it.copy(
+                        snapshot = refreshedSnapshot,
+                        isApplying = false,
+                        isActive = applyResult.hasRestorableBaseline || applyResult.workloadSuspended,
+                        isBackgroundWorkloadSuspended = applyResult.workloadSuspended,
+                        hasPendingBaseline = applyResult.hasRestorableBaseline,
+                        lastApplyResult = applyResult,
+                        statusMessage = message
+                    )
+                }
+                refreshDeviceControlData(appContext)
+            } catch (e: Exception) {
+                _gamePreparationState.update {
+                    it.copy(
+                        isApplying = false,
+                        statusMessage = "Preparation failed: ${e.message ?: "Unexpected error"}"
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Restores all reversible Game Preparation / Quick Boost / Session settings strictly through
+     * the single restoration owner ([SessionRestorationCoordinator.restoreAllSessionSettings]).
+     * Never reports success when permissions are missing or system writes fail; leaves state retryable.
+     */
+    fun restoreGamePreparation(context: Context) {
+        val appContext = context.applicationContext
+        if (_gamePreparationState.value.isRestoring) return
+        val wasWorkloadSuspended = _gamePreparationState.value.isBackgroundWorkloadSuspended ||
+            GamePreparationManager.readPersistedWorkloadSuspended(appContext)
+        _gamePreparationState.update { it.copy(isRestoring = true, statusMessage = null) }
+        _isRestoringSession.update { true }
+        viewModelScope.launch {
+            try {
+                val restoreResult = SessionRestorationCoordinator.restoreAllSessionSettings(appContext, database)
+                val hasRemainingIssues = restoreResult.failedRetryable.isNotEmpty() ||
+                    restoreResult.permissionUnavailable.isNotEmpty()
+                val stillHasBaseline = withContext(Dispatchers.IO) {
+                    (try { deviceControlDao.getSavedSystemState() != null } catch (_: Exception) { false }) ||
+                        QuickBoostEngine.hasActiveChanges(appContext)
+                }
+                if (!hasRemainingIssues && !stillHasBaseline) {
+                    GamePreparationManager.setWorkloadSuspended(appContext, false)
+                    GamePreparationManager.setPreparationActive(appContext, false)
+                    // Resume benchmark polling only if an in-progress benchmark session is still active
+                    if (_isBenchmarking.value && _isBenchmarkPollingPaused.value) {
+                        resumeBenchmarkPolling(appContext)
+                    }
+                }
+                val refreshedSnapshot = withContext(Dispatchers.IO) {
+                    GamePreparationManager.captureDeviceSnapshot(appContext)
+                }
+                val message = when {
+                    restoreResult.permissionUnavailable.isNotEmpty() ->
+                        "Permission required to restore: ${restoreResult.permissionUnavailable.joinToString(", ")}. Grant access and tap Retry."
+                    restoreResult.failedRetryable.isNotEmpty() ->
+                        "Restoration failed for: ${restoreResult.failedRetryable.joinToString(", ")}. Tap Retry to try again."
+                    restoreResult.restoredSettings.isNotEmpty() && restoreResult.skippedUserModified.isNotEmpty() ->
+                        "Restored: ${restoreResult.restoredSettings.joinToString(", ")}. Kept your manual changes: ${restoreResult.skippedUserModified.joinToString(", ")}."
+                    restoreResult.restoredSettings.isNotEmpty() ->
+                        "Restored: ${restoreResult.restoredSettings.joinToString(", ")}."
+                    restoreResult.skippedUserModified.isNotEmpty() ->
+                        "Kept your manual changes: ${restoreResult.skippedUserModified.joinToString(", ")}."
+                    wasWorkloadSuspended ->
+                        "ZeroX background task schedule resumed."
+                    else ->
+                        "No saved settings required restoration."
+                }
+                _gamePreparationState.update {
+                    it.copy(
+                        snapshot = refreshedSnapshot,
+                        isRestoring = false,
+                        isActive = hasRemainingIssues || stillHasBaseline,
+                        isBackgroundWorkloadSuspended = GamePreparationManager.isBackgroundWorkloadSuspended.value,
+                        hasPendingBaseline = stillHasBaseline,
+                        lastRestoreResult = restoreResult,
+                        statusMessage = message
+                    )
+                }
+                refreshDeviceControlData(appContext)
+            } finally {
+                _isRestoringSession.update { false }
+            }
+            checkPendingRecoveryOnResume(appContext)
+        }
     }
 
     override fun onCleared() {
