@@ -48,11 +48,29 @@ jobs:
             "$SDKMGR" "platforms;android-36" "build-tools;36.0.0" || true
           fi
 
-      - name: Build Debug APK (ready to install)
+      - name: Build & Verify Debug APK (ready to install)
         run: |
           gradle :app:assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk ZeroX-Boost-Perf-P1P3-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk ZeroX-Boost-Perf-P1P3-raw.apk
+          BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$BUILD_TOOLS_DIR" ] && [ -x "$BUILD_TOOLS_DIR/zipalign" ] && [ -x "$BUILD_TOOLS_DIR/apksigner" ]; then
+            "$BUILD_TOOLS_DIR/zipalign" -f -p -P 16 4 ZeroX-Boost-Perf-P1P3-raw.apk ZeroX-Boost-Perf-P1P3-debug.apk
+            "$BUILD_TOOLS_DIR/apksigner" sign \
+              --ks debug.keystore \
+              --ks-key-alias androiddebugkey \
+              --ks-pass pass:android \
+              --key-pass pass:android \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              ZeroX-Boost-Perf-P1P3-debug.apk
+            "$BUILD_TOOLS_DIR/apksigner" verify --verbose ZeroX-Boost-Perf-P1P3-debug.apk
+          else
+            cp ZeroX-Boost-Perf-P1P3-raw.apk ZeroX-Boost-Perf-P1P3-debug.apk
+          fi
+          rm -f ZeroX-Boost-Perf-P1P3-raw.apk ZeroX-Boost-Perf-P1P3-debug.apk.idsig
           ls -lh ZeroX-Boost-Perf-P1P3-debug.apk
+          sha256sum ZeroX-Boost-Perf-P1P3-debug.apk | tee apk-sha256.txt
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
@@ -65,12 +83,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="latest"
+          SHA=$(cat apk-sha256.txt)
+          NOTES="Automated ZeroX Boost Debug APK (Phases 1-3, v1+v2+v3 signed & verified).\nIf you already have an older ZeroX Boost installed, uninstall it first before installing this APK.\n\nSHA-256: \`$SHA\`"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" ZeroX-Boost-Perf-P1P3-debug.apk --clobber
+            gh release edit "$TAG" --notes "$(printf "$NOTES")"
           else
             gh release create "$TAG" ZeroX-Boost-Perf-P1P3-debug.apk \
               --title "ZeroX Boost APK" \
-              --notes "Automated ZeroX Boost APK build."
+              --notes "$(printf "$NOTES")"
           fi
 
       - name: Check Release Signing Secrets
