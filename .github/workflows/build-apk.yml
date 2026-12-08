@@ -54,7 +54,8 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk ZeroX-Boost-Perf-P1P3-raw.apk
           BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
           if [ -n "$BUILD_TOOLS_DIR" ] && [ -x "$BUILD_TOOLS_DIR/zipalign" ] && [ -x "$BUILD_TOOLS_DIR/apksigner" ]; then
-            "$BUILD_TOOLS_DIR/zipalign" -f -p -P 16 4 ZeroX-Boost-Perf-P1P3-raw.apk ZeroX-Boost-Perf-P1P3-debug.apk
+            "$BUILD_TOOLS_DIR/zipalign" -f -P 16 4 ZeroX-Boost-Perf-P1P3-raw.apk ZeroX-Boost-Perf-P1P3-debug.apk \
+              || "$BUILD_TOOLS_DIR/zipalign" -f -p 4 ZeroX-Boost-Perf-P1P3-raw.apk ZeroX-Boost-Perf-P1P3-debug.apk
             "$BUILD_TOOLS_DIR/apksigner" sign \
               --ks debug.keystore \
               --ks-key-alias androiddebugkey \
@@ -84,14 +85,19 @@ jobs:
         run: |
           TAG="latest"
           SHA=$(cat apk-sha256.txt)
-          NOTES="Automated ZeroX Boost Debug APK (Phases 1-3, v1+v2+v3 signed & verified).\nIf you already have an older ZeroX Boost installed, uninstall it first before installing this APK.\n\nSHA-256: \`$SHA\`"
+          cat > release-notes.md <<EOF
+          Automated ZeroX Boost Debug APK (Phases 1-3, v1+v2+v3 signed & verified).
+          If you already have an older ZeroX Boost installed, uninstall it first from **Settings → Apps → ZeroX Boost → Uninstall**.
+
+          SHA-256: \`$SHA\`
+          EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" ZeroX-Boost-Perf-P1P3-debug.apk --clobber
-            gh release edit "$TAG" --notes "$(printf "$NOTES")"
+            gh release edit "$TAG" --notes-file release-notes.md
           else
             gh release create "$TAG" ZeroX-Boost-Perf-P1P3-debug.apk \
               --title "ZeroX Boost APK" \
-              --notes "$(printf "$NOTES")"
+              --notes-file release-notes.md
           fi
 
       - name: Check Release Signing Secrets
