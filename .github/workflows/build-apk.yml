@@ -1,4 +1,4 @@
-name: Build and Release ZeroX Boost APK
+name: Build and Release ZeroX Boost Signed APK
 
 on:
   push:
@@ -11,7 +11,7 @@ permissions:
   contents: write
 
 jobs:
-  build-apk:
+  build-release-apk:
     runs-on: ubuntu-latest
 
     steps:
@@ -29,15 +29,15 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
-      - name: Prepare debug keystore
+      - name: Verify release signing secrets
+        env:
+          HAS_KEYSTORE: ${{ secrets.KEYSTORE_BASE64 != '' }}
+          HAS_STORE_PASS: ${{ secrets.STORE_PASSWORD != '' }}
+          HAS_KEY_PASS: ${{ secrets.KEY_PASSWORD != '' }}
         run: |
-          if [ -f debug.keystore.base64 ]; then
-            tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
-          else
-            keytool -genkeypair -v -keystore debug.keystore \
-              -storepass android -alias androiddebugkey -keypass android \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+          if [ "$HAS_KEYSTORE" != "true" ] || [ "$HAS_STORE_PASS" != "true" ] || [ "$HAS_KEY_PASS" != "true" ]; then
+            echo "::error::Missing GitHub Secrets. Configure KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD in Repository Settings -> Secrets and variables -> Actions."
+            exit 1
           fi
 
       - name: Accept Android SDK licenses
@@ -48,97 +48,52 @@ jobs:
             "$SDKMGR" "platforms;android-36" "build-tools;36.0.0" || true
           fi
 
-      - name: Build & Verify Debug APK (ready to install)
-        run: |
-          gradle :app:assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk ZeroX-Boost-Perf-P1P3-raw.apk
-          BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
-          if [ -n "$BUILD_TOOLS_DIR" ] && [ -x "$BUILD_TOOLS_DIR/zipalign" ] && [ -x "$BUILD_TOOLS_DIR/apksigner" ]; then
-            "$BUILD_TOOLS_DIR/zipalign" -f -P 16 4 ZeroX-Boost-Perf-P1P3-raw.apk ZeroX-Boost-Perf-P1P3-debug.apk \
-              || "$BUILD_TOOLS_DIR/zipalign" -f -p 4 ZeroX-Boost-Perf-P1P3-raw.apk ZeroX-Boost-Perf-P1P3-debug.apk
-            "$BUILD_TOOLS_DIR/apksigner" sign \
-              --ks debug.keystore \
-              --ks-key-alias androiddebugkey \
-              --ks-pass pass:android \
-              --key-pass pass:android \
-              --v1-signing-enabled true \
-              --v2-signing-enabled true \
-              --v3-signing-enabled true \
-              ZeroX-Boost-Perf-P1P3-debug.apk
-            "$BUILD_TOOLS_DIR/apksigner" verify --verbose ZeroX-Boost-Perf-P1P3-debug.apk
-          else
-            cp ZeroX-Boost-Perf-P1P3-raw.apk ZeroX-Boost-Perf-P1P3-debug.apk
-          fi
-          rm -f ZeroX-Boost-Perf-P1P3-raw.apk ZeroX-Boost-Perf-P1P3-debug.apk.idsig
-          ls -lh ZeroX-Boost-Perf-P1P3-debug.apk
-          sha256sum ZeroX-Boost-Perf-P1P3-debug.apk | tee apk-sha256.txt
-
-      - name: Upload Debug APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ZeroX-Boost-Debug-APK
-          path: ZeroX-Boost-Perf-P1P3-debug.apk
-
-      - name: Publish Debug APK to GitHub Releases
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          TAG="latest"
-          SHA=$(cat apk-sha256.txt)
-          cat > release-notes.md <<EOF
-          Automated ZeroX Boost Debug APK (Phases 1-3, v1+v2+v3 signed & verified).
-          If you already have an older ZeroX Boost installed, uninstall it first from **Settings → Apps → ZeroX Boost → Uninstall**.
-
-          SHA-256: \`$SHA\`
-          EOF
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" ZeroX-Boost-Perf-P1P3-debug.apk --clobber
-            gh release edit "$TAG" --notes-file release-notes.md
-          else
-            gh release create "$TAG" ZeroX-Boost-Perf-P1P3-debug.apk \
-              --title "ZeroX Boost APK" \
-              --notes-file release-notes.md
-          fi
-
-      - name: Check Release Signing Secrets
-        id: signing
-        env:
-          HAS_KEYSTORE: ${{ secrets.KEYSTORE_BASE64 != '' }}
-          HAS_STORE_PASS: ${{ secrets.STORE_PASSWORD != '' }}
-          HAS_KEY_PASS: ${{ secrets.KEY_PASSWORD != '' }}
-        run: |
-          if [ "$HAS_KEYSTORE" = "true" ] && [ "$HAS_STORE_PASS" = "true" ] && [ "$HAS_KEY_PASS" = "true" ]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Release signing secrets not set — skipped signed release APK. Debug APK was published to Releases -> latest."
-          fi
-
-      - name: Decode Release Keystore
-        if: steps.signing.outputs.enabled == 'true'
+      - name: Decode production release keystore
         run: |
           echo "${{ secrets.KEYSTORE_BASE64 }}" | tr -d '\r\n' | base64 -d > my-upload-key.jks
 
-      - name: Build Signed Release APK
-        if: steps.signing.outputs.enabled == 'true'
+      - name: Build & Verify Production Signed Release APK
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           gradle :app:lintVitalRelease :app:assembleRelease --no-daemon
-          cp app/build/outputs/apk/release/app-release.apk ZeroX-Boost-Release.apk
+          cp app/build/outputs/apk/release/app-release.apk ZeroX-Boost-v1.0.0-Signed.apk
+          BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$BUILD_TOOLS_DIR" ] && [ -x "$BUILD_TOOLS_DIR/apksigner" ]; then
+            "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs ZeroX-Boost-v1.0.0-Signed.apk
+          fi
+          ls -lh ZeroX-Boost-v1.0.0-Signed.apk
+          sha256sum ZeroX-Boost-v1.0.0-Signed.apk | tee apk-sha256.txt
 
-      - name: Upload Release APK artifact
-        if: steps.signing.outputs.enabled == 'true'
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f my-upload-key.jks
+
+      - name: Upload Signed Release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ZeroX-Boost-Release
-          path: ZeroX-Boost-Release.apk
+          name: ZeroX-Boost-v1.0.0-Signed
+          path: ZeroX-Boost-v1.0.0-Signed.apk
 
-      - name: Publish Release APK to GitHub Releases
-        if: steps.signing.outputs.enabled == 'true'
+      - name: Publish Signed Release APK to GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload "latest" ZeroX-Boost-Release.apk --clobber
+          TAG="latest"
+          SHA=$(cat apk-sha256.txt)
+          cat > release-notes.md <<EOF
+          Official Production-Signed ZeroX Boost v1.0.0 Release APK (Phase 4E, v2 signed & verified).
+          If you already have an older debug installation of ZeroX Boost installed, uninstall it first from **Settings -> Apps -> ZeroX Boost -> Uninstall**.
+
+          SHA-256: \`$SHA\`
+          EOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" ZeroX-Boost-v1.0.0-Signed.apk --clobber
+            gh release edit "$TAG" --notes-file release-notes.md
+          else
+            gh release create "$TAG" ZeroX-Boost-v1.0.0-Signed.apk \
+              --title "ZeroX Boost v1.0.0 Signed Release" \
+              --notes-file release-notes.md
+          fi
