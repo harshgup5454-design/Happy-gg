@@ -555,6 +555,7 @@ object DeviceControlEngine {
 
             // 1. Record original baseline ONLY for settings GAMEBOOST will actually modify
             val existingSavedState = dao.getSavedSystemState()
+            val existingTargets = readAppliedTargets(context)
             val recordBrightnessMode = canWrite && (willChangeBrightnessMode || qbHandoff?.brightnessApplied == true)
             val recordBrightnessLevel = canWrite && (willChangeBrightnessLevel || qbHandoff?.brightnessApplied == true)
             val baselineState = if (existingSavedState == null) {
@@ -672,8 +673,8 @@ object DeviceControlEngine {
 
             saveAppliedTargets(
                 context = context,
-                brightnessMode = appliedBrightnessMode,
-                brightnessLevel = appliedBrightnessLevel,
+                brightnessMode = if (appliedBrightnessMode != -1) appliedBrightnessMode else existingTargets.brightnessMode,
+                brightnessLevel = if (appliedBrightnessLevel != -1) appliedBrightnessLevel else existingTargets.brightnessLevel,
                 timeoutMs = appliedTimeoutMs,
                 autoRotate = appliedAutoRotate,
                 dndFilter = appliedDndFilter
@@ -1107,15 +1108,15 @@ object DeviceControlEngine {
                         skippedUserModified.add("Screen Brightness")
                     } else {
                         var didRestoreBrightness = false
-                        if (savedState.originalBrightnessMode != -1) {
-                            if (putSystemInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, savedState.originalBrightnessMode)) {
+                        if (savedState.originalBrightnessLevel != -1) {
+                            if (putSystemInt(cr, Settings.System.SCREEN_BRIGHTNESS, savedState.originalBrightnessLevel)) {
                                 didRestoreBrightness = true
                             } else {
                                 writeFailed = true
                             }
                         }
-                        if (savedState.originalBrightnessLevel != -1) {
-                            if (putSystemInt(cr, Settings.System.SCREEN_BRIGHTNESS, savedState.originalBrightnessLevel)) {
+                        if (savedState.originalBrightnessMode != -1) {
+                            if (putSystemInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, savedState.originalBrightnessMode)) {
                                 didRestoreBrightness = true
                             } else {
                                 writeFailed = true
@@ -1280,16 +1281,140 @@ object DeviceControlEngine {
         } catch (_: Exception) {}
     }
 
-    fun setBrightness(context: Context, mode: Int, level: Int): Boolean {
+    /**
+     * Adjusts system brightness from the HUD overlay, sidebar, or Device Control screen while
+     * capturing the original brightness mode/level baseline (including Auto-Brightness) and
+     * updating [AppliedTargets] under [SystemSettingsLock.mutex].
+     */
+    suspend fun applyManualBrightnessAdjustment(
+        context: Context,
+        database: GameBoostDatabase,
+        mode: Int,
+        level: Int
+    ): Boolean = withContext(Dispatchers.IO) {
+        SystemSettingsLock.mutex.withLock {
+            val canWrite = try {
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.System.canWrite(context)
+            } catch (_: Exception) {
+                false
+            }
+            if (!canWrite) return@withLock false
+
+            val clampedLevel = level.coerceIn(1, 255)
+            val safeMode = if (mode == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC) {
+                Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+            } else {
+                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+            }
+
+            val qbHandoff = QuickBoostEngine.consumeOriginalsForProfileHandoff(context)
+            val currentState = getCurrentControlState(context)
+            val existingTargets = readAppliedTargets(context)
+            val dao = database.deviceControlDao()
+            val existingSavedState = dao.getSavedSystemState()
+
+            val effectiveOrigMode = when {
+                existingSavedState != null && existingSavedState.originalBrightnessMode != -1 ->
+                    existingSavedState.originalBrightnessMode
+                qbHandoff?.brightnessApplied == true && qbHandoff.origBrightnessMode != -1 ->
+                    qbHandoff.origBrightnessMode
+                else -> currentState.brightnessMode
+            }
+            val effectiveOrigLevel = when {
+                existingSavedState != null && existingSavedState.originalBrightnessLevel != -1 ->
+                    existingSavedState.originalBrightnessLevel
+                qbHandoff?.brightnessApplied == true && qbHandoff.origBrightnessLevel != -1 ->
+                    qbHandoff.origBrightnessLevel
+                else -> currentState.brightnessLevel
+            }
+            val effectiveOrigAutoRotate = when {
+                existingSavedState != null && existingSavedState.originalAutoRotate != -1 ->
+                    existingSavedState.originalAutoRotate
+                qbHandoff?.autoRotateApplied == true && qbHandoff.origAutoRotate != -1 ->
+                    qbHandoff.origAutoRotate
+                else -> -1
+            }
+            val effectiveOrigDnd = when {
+                existingSavedState != null && existingSavedState.originalDndFilter != -1 ->
+                    existingSavedState.originalDndFilter
+                qbHandoff?.dndApplied == true && qbHandoff.origDndFilter != -1 ->
+                    qbHandoff.origDndFilter
+                else -> -1
+            }
+
+            val ok = setBrightness(context, safeMode, clampedLevel)
+            if (!ok) return@withLock false
+
+            val resultingState = getCurrentControlState(context)
+            val targetBrightnessLevel = if (safeMode == Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL) {
+                clampedLevel
+            } else {
+                resultingState.brightnessLevel
+            }
+
+            val now = System.currentTimeMillis()
+            val updatedBaseline = if (existingSavedState == null) {
+                SavedSystemStateEntity(
+                    id = "original_state",
+                    timestamp = now,
+                    originalBrightnessMode = effectiveOrigMode,
+                    originalBrightnessLevel = effectiveOrigLevel,
+                    originalScreenTimeoutMs = -1,
+                    originalAutoRotate = effectiveOrigAutoRotate,
+                    originalDndFilter = effectiveOrigDnd,
+                    appliedProfileName = "HUD Brightness",
+                    lastAppliedTimestamp = now
+                )
+            } else {
+                existingSavedState.copy(
+                    originalBrightnessMode = effectiveOrigMode,
+                    originalBrightnessLevel = effectiveOrigLevel,
+                    originalAutoRotate = effectiveOrigAutoRotate,
+                    originalDndFilter = effectiveOrigDnd,
+                    appliedProfileName = existingSavedState.appliedProfileName.ifBlank { "HUD Brightness" },
+                    lastAppliedTimestamp = now
+                )
+            }
+            dao.saveSystemState(updatedBaseline)
+
+            saveAppliedTargets(
+                context = context,
+                brightnessMode = safeMode,
+                brightnessLevel = targetBrightnessLevel,
+                timeoutMs = existingTargets.timeoutMs,
+                autoRotate = if (existingTargets.autoRotate != -1) {
+                    existingTargets.autoRotate
+                } else if (qbHandoff?.autoRotateApplied == true) {
+                    qbHandoff.targetAutoRotate
+                } else {
+                    -1
+                },
+                dndFilter = if (existingTargets.dndFilter != -1) {
+                    existingTargets.dndFilter
+                } else if (qbHandoff?.dndApplied == true) {
+                    qbHandoff.targetDndFilter
+                } else {
+                    -1
+                }
+            )
+
+            if (SessionLifecycleMarker.getProfileBaselineOwner(context) == BaselineOwner.NONE) {
+                SessionLifecycleMarker.recordProfileBaselineOwner(context, BaselineOwner.MANUAL_PROFILE)
+            }
+            true
+        }
+    }
+
+    internal fun setBrightness(context: Context, mode: Int, level: Int): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.System.canWrite(context)) return false
         return try {
             val cr = context.contentResolver
-            val modeOk = Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, mode)
             val levelOk = if (mode == Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL) {
-                Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, level.coerceIn(1, 255))
+                putSystemInt(cr, Settings.System.SCREEN_BRIGHTNESS, level.coerceIn(1, 255))
             } else {
                 true
             }
+            val modeOk = putSystemInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, mode)
             modeOk && levelOk
         } catch (_: Exception) { false }
     }

@@ -184,7 +184,9 @@ object QuickBoostEngine {
         val dndApplied: Boolean,
         val origDndFilter: Int,
         val autoRotateApplied: Boolean = false,
-        val origAutoRotate: Int = -1
+        val origAutoRotate: Int = -1,
+        val targetDndFilter: Int = -1,
+        val targetAutoRotate: Int = -1
     )
 
     fun hasActiveChanges(context: Context): Boolean = SystemSettingsLock.withEngineLock {
@@ -217,7 +219,9 @@ object QuickBoostEngine {
                 dndApplied = dndApplied,
                 origDndFilter = if (dndApplied) prefs.getInt(KEY_ORIG_DND_FILTER, -1) else -1,
                 autoRotateApplied = autoRotateApplied,
-                origAutoRotate = if (autoRotateApplied) prefs.getInt(KEY_ORIG_AUTO_ROTATE, -1) else -1
+                origAutoRotate = if (autoRotateApplied) prefs.getInt(KEY_ORIG_AUTO_ROTATE, -1) else -1,
+                targetDndFilter = if (dndApplied) prefs.getInt(KEY_TARGET_DND_FILTER, NotificationManager.INTERRUPTION_FILTER_PRIORITY) else -1,
+                targetAutoRotate = if (autoRotateApplied) prefs.getInt(KEY_TARGET_AUTO_ROTATE, 0) else -1
             )
 
             prefs.edit()

@@ -7,6 +7,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -51,6 +52,9 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.example.BuildConfig
 import com.example.MainActivity
 import com.example.R
+import com.example.data.AdaptivePolicy
+import com.example.data.AdaptivePolicyEngine
+import com.example.data.DeviceCapabilityProbe
 import com.example.data.DeviceControlEngine
 import com.example.data.DeviceMonitor
 import com.example.data.GameBoostDatabase
@@ -62,6 +66,8 @@ import com.example.data.ProfileType
 import com.example.data.ProtectionSeverity
 import com.example.data.SessionRestorationCoordinator
 import com.example.data.SystemSettingsLock
+import com.example.data.ThermalMonitor
+import com.example.data.ThermalSnapshot
 import com.example.smartgaming.SmartGamingManager
 import com.example.ui.components.GamingSidebarContent
 import com.example.ui.theme.GameBoostTheme
@@ -69,6 +75,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.withLock
@@ -125,13 +132,15 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
     private var sessionTimerJob: Job? = null
     private var brightnessWriteJob: Job? = null
     private var screenStateReceiver: BroadcastReceiver? = null
-    private var thermalStatusListener: Any? = null
+    private var thermalCallback: ((Int, String) -> Unit)? = null
+    private var currentAdaptivePolicy: AdaptivePolicy? = null
+    private var lastNotifiedThermalSeverity: ProtectionSeverity = ProtectionSeverity.SAFE
     private val sessionTimer = ElapsedSessionTimer()
 
     private val coroutineExceptionHandler = CoroutineExceptionHandler { _, throwable ->
         val detail = "${throwable.javaClass.simpleName}: ${throwable.message ?: "Unexpected overlay error"}"
         logEvent("Handled overlay coroutine exception: $detail")
-        _lastOverlayError.value = "Floating sidebar closed safely after an error ($detail)."
+        _lastOverlayError.value = "Floating sidebar stopped due to an error ($detail)."
         _isServiceRunning.value = false
         _isSessionOwnedOverlay.value = false
         val cleanBlock = Runnable {
@@ -152,6 +161,7 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
     private var isCompactMode by mutableStateOf(false)
     private var isScreenInteractive by mutableStateOf(true)
     private var isLowBatteryBackoff by mutableStateOf(false)
+    private var isSystemLowMemory by mutableStateOf(false)
     private var savedHandleYOffsetPx = 0
     private var sessionSeconds by mutableStateOf(0L)
     private var isTimerRunning by mutableStateOf(true)
@@ -182,6 +192,7 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         const val NOTIFICATION_ID = 1001
 
         const val ACTION_START_OVERLAY = "com.example.action.START_OVERLAY"
+        const val ACTION_DISABLE_ASSIST_TOOLS = "com.example.action.DISABLE_ASSIST_TOOLS"
         const val EXTRA_AUTO_STARTED_BY_SESSION = "extra_auto_started_by_session"
 
         const val EXTRA_TARGET_ROUTE = "extra_target_route"
@@ -266,6 +277,9 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         private val _isAppInForeground = MutableStateFlow(false)
         val isAppInForeground: StateFlow<Boolean> = _isAppInForeground.asStateFlow()
 
+        private val _verifiedForegroundPackage = MutableStateFlow<String?>(null)
+        val verifiedForegroundPackage: StateFlow<String?> = _verifiedForegroundPackage.asStateFlow()
+
         private val _pendingAimTrainerOnReturn = MutableStateFlow(false)
         val pendingAimTrainerOnReturn: StateFlow<Boolean> = _pendingAimTrainerOnReturn.asStateFlow()
 
@@ -320,6 +334,25 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
 
         fun setAppForeground(inForeground: Boolean) {
             _isAppInForeground.value = inForeground
+            if (inForeground) {
+                _verifiedForegroundPackage.value = null
+            }
+        }
+
+        fun setVerifiedForegroundPackage(packageName: String?) {
+            _verifiedForegroundPackage.value = packageName?.trim()?.takeIf { it.isNotEmpty() }
+        }
+
+        fun disableAssistToolsQuick(context: Context) {
+            val appContext = context.applicationContext
+            OverlayPreferences.update(appContext) {
+                it.copy(
+                    edgeTouchGuardEnabled = false,
+                    edgeTouchGuardManualConfirmed = false,
+                    crosshairEnabled = false
+                )
+            }
+            logEvent("Assist tools (Edge Guard & Crosshair) quick-disabled")
         }
 
         fun clearLastOverlayError() {
@@ -337,7 +370,7 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
             autoStartedBySession: Boolean = false
         ): OverlayStartResult {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(context)) {
-                val msg = "Display Over Other Apps permission required to show floating sidebar."
+                val msg = "Allow Display Over Other Apps permission to show the floating sidebar."
                 logEvent("Overlay start blocked: SYSTEM_ALERT_WINDOW permission denied")
                 _lastOverlayError.value = msg
                 return OverlayStartResult(false, msg)
@@ -370,7 +403,7 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
                 OverlayStartResult(true, "Overlay start requested")
             } catch (t: Throwable) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && t is ForegroundServiceStartNotAllowedException) {
-                    val msg = "Android restricted starting the overlay from background. Open ZeroX Boost to launch the floating handle."
+                    val msg = "Android blocked starting the overlay from the background. Open ZeroX Boost to start the floating sidebar."
                     logEvent("ForegroundServiceStartNotAllowedException: ${t.message}")
                     _isSessionOwnedOverlay.value = false
                     _lastOverlayError.value = msg
@@ -450,12 +483,81 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
             return desiredY.coerceIn(-usableHalf, usableHalf)
         }
 
+        internal fun isBlockedSystemOrLauncherPackage(packageName: String?, selfPkg: String): Boolean {
+            if (packageName.isNullOrBlank()) return true
+            val pkg = packageName.trim()
+            if (pkg == selfPkg || pkg == "com.example" || pkg == "com.aistudio.gameboost.gmqxw") return true
+            if (pkg == "com.android.systemui" || pkg.startsWith("com.android.systemui.")) return true
+            if (pkg == "com.android.settings" ||
+                pkg.endsWith(".settings", ignoreCase = true) ||
+                pkg.contains("packageinstaller", ignoreCase = true) ||
+                pkg.contains("permissioncontroller", ignoreCase = true)
+            ) return true
+            if (pkg.contains("launcher", ignoreCase = true) ||
+                pkg == "com.miui.home" ||
+                pkg == "com.oppo.launcher" ||
+                pkg == "com.sec.android.app.launcher" ||
+                pkg == "com.huawei.android.launcher" ||
+                pkg == "com.android.launcher3"
+            ) return true
+            return false
+        }
+
         internal fun isKnownGameOrExternalApp(foregroundPkg: String?, selfPkg: String): Boolean {
-            if (foregroundPkg.isNullOrBlank()) return false
-            if (foregroundPkg == selfPkg) return false
-            if (foregroundPkg == "com.android.systemui") return false
-            if (foregroundPkg.contains("launcher", ignoreCase = true)) return false
+            return !isBlockedSystemOrLauncherPackage(foregroundPkg, selfPkg)
+        }
+
+        internal fun shouldAttachCrosshairWindow(
+            config: OverlayConfig,
+            isAppInForeground: Boolean,
+            isSessionActive: Boolean,
+            targetGamePackage: String,
+            verifiedForegroundPackage: String?,
+            selfPackage: String
+        ): Boolean {
+            if (!config.crosshairEnabled) return false
+            if (isAppInForeground) return false
+            if (!isSessionActive) return false
+            if (isBlockedSystemOrLauncherPackage(targetGamePackage, selfPackage)) return false
+            if (!verifiedForegroundPackage.isNullOrBlank() &&
+                isBlockedSystemOrLauncherPackage(verifiedForegroundPackage, selfPackage)
+            ) return false
             return true
+        }
+
+        internal fun shouldAttachEdgeGuardWindows(
+            config: OverlayConfig,
+            isAppInForeground: Boolean,
+            isSessionActive: Boolean,
+            targetGamePackage: String,
+            verifiedForegroundPackage: String?,
+            selfPackage: String
+        ): Boolean {
+            if (!config.edgeTouchGuardEnabled) return false
+            if (isAppInForeground) return false
+            if (!isSessionActive) return false
+            if (isBlockedSystemOrLauncherPackage(targetGamePackage, selfPackage)) return false
+
+            // Blocked system/launcher packages never get Edge Guard
+            if (!verifiedForegroundPackage.isNullOrBlank() &&
+                isBlockedSystemOrLauncherPackage(verifiedForegroundPackage, selfPackage)
+            ) {
+                return false
+            }
+
+            // Case A: Verified foreground package matches target game
+            if (!verifiedForegroundPackage.isNullOrBlank() && verifiedForegroundPackage == targetGamePackage) {
+                return true
+            }
+
+            // Case B: Explicit manual user-controlled activation during an active game session
+            // (Used when foreground package verification is unavailable without privileged permissions)
+            if (config.edgeTouchGuardManualConfirmed) {
+                return true
+            }
+
+            // If manual activation is not explicitly confirmed and foreground is not verified, keep off
+            return false
         }
 
         @androidx.annotation.VisibleForTesting
@@ -503,8 +605,15 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         reconcileAdaptivePolling()
     }
 
+    @androidx.annotation.VisibleForTesting
+    internal fun isSystemLowMemoryForTesting(): Boolean = isSystemLowMemory
+
+    @androidx.annotation.VisibleForTesting
+    internal fun currentAdaptivePolicyForTesting(): AdaptivePolicy? = currentAdaptivePolicy
+
     override fun onCreate() {
         super.onCreate()
+        ThermalMonitor.registerThermalListener(applicationContext)
         OverlayPreferences.load(applicationContext)
         isCompactMode = OverlayPreferences.config.value.defaultCompactMode
         logEvent("OverlayService onCreate() started (SDK ${Build.VERSION.SDK_INT}, OEM ${Build.MANUFACTURER})")
@@ -517,7 +626,7 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         // Start foreground notification first to satisfy Android 8..15 FGS startup contract
         if (!createNotificationChannelAndStartForeground()) {
             logEvent("Foreground service start failed; stopping overlay safely.")
-            _lastOverlayError.value = "Could not start the floating sidebar foreground notification."
+            _lastOverlayError.value = "Could not start the floating sidebar notification."
             _isServiceRunning.value = false
             _isSessionOwnedOverlay.value = false
             stopSelf()
@@ -526,7 +635,7 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
             logEvent("Overlay permission missing in onCreate -> stopping safely.")
-            _lastOverlayError.value = "Display Over Other Apps permission is not granted."
+            _lastOverlayError.value = "Display Over Other Apps permission is off."
             _isServiceRunning.value = false
             _isSessionOwnedOverlay.value = false
             stopForegroundSafely()
@@ -544,11 +653,27 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
 
         _isServiceRunning.value = true
         _lastOverlayError.value = null
+        if (DeviceCapabilityProbe.getCachedProfile() == null) {
+            serviceScope.launch(Dispatchers.IO) {
+                try {
+                    DeviceCapabilityProbe.probe(applicationContext)
+                } catch (_: Throwable) {}
+            }
+        }
         syncAssistOverlayWindows(OverlayPreferences.config.value)
         serviceScope.launch {
-            OverlayPreferences.config.collect { config ->
-                syncAssistOverlayWindows(config)
-            }
+            combine(
+                OverlayPreferences.config,
+                _isAppInForeground,
+                SmartGamingManager.autopilotState
+                    .map { it.isSessionActive to it.targetGamePackage }
+                    .distinctUntilChanged(),
+                _verifiedForegroundPackage
+            ) { config, _, _, _ -> config }
+                .collect { config ->
+                    syncAssistOverlayWindows(config)
+                    updateForegroundNotification(config)
+                }
         }
         serviceScope.launch {
             _isAppInForeground.collect { inForeground ->
@@ -570,11 +695,18 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_DISABLE_ASSIST_TOOLS) {
+            disableAssistToolsQuick(applicationContext)
+            syncAssistOverlayWindows(OverlayPreferences.config.value)
+            updateForegroundNotification(OverlayPreferences.config.value)
+            return START_NOT_STICKY
+        }
+
         // Ensure foreground contract is fulfilled if onStartCommand fires after service reset or restart
         if (!isForegroundStarted) {
             if (!createNotificationChannelAndStartForeground()) {
                 logEvent("Foreground start failed in onStartCommand -> stopping safely.")
-                _lastOverlayError.value = "Unable to keep floating sidebar active in foreground."
+                _lastOverlayError.value = "Unable to keep the floating sidebar active."
                 _isServiceRunning.value = false
                 _isSessionOwnedOverlay.value = false
                 stopSelf()
@@ -641,38 +773,67 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         return ContextThemeWrapper(visualContext, R.style.Theme_MyApplication)
     }
 
+    private fun buildOverlayNotification(config: OverlayConfig): Notification {
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val builder = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
+            .setContentTitle("ZeroX Boost Sidebar")
+            .setContentText("Tap or swipe the edge handle in-game to open controls.")
+            .setSmallIcon(R.drawable.ic_notification_gamepad)
+            .setContentIntent(pendingIntent)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setOngoing(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+
+        if (config.edgeTouchGuardEnabled || config.crosshairEnabled) {
+            val disableIntent = Intent(this, GamingOverlayService::class.java).apply {
+                action = ACTION_DISABLE_ASSIST_TOOLS
+            }
+            val disablePendingIntent = PendingIntent.getService(
+                this,
+                1,
+                disableIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            builder.addAction(
+                R.drawable.ic_notification_gamepad,
+                "Turn off Edge & Aim",
+                disablePendingIntent
+            )
+        }
+        return builder.build()
+    }
+
+    private fun updateForegroundNotification(config: OverlayConfig) {
+        if (!isForegroundStarted) return
+        try {
+            val manager = getSystemService(NotificationManager::class.java)
+            manager?.notify(NOTIFICATION_ID, buildOverlayNotification(config))
+        } catch (_: Throwable) {}
+    }
+
     private fun createNotificationChannelAndStartForeground(): Boolean {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val channel = NotificationChannel(
                     NOTIFICATION_CHANNEL_ID,
-                    "ZeroX Boost Global Overlay",
+                    "Gaming Sidebar",
                     NotificationManager.IMPORTANCE_LOW
                 ).apply {
-                    description = "Keeps the ZeroX Boost floating gaming sidebar active over games"
+                    description = "Keeps the floating gaming sidebar active during sessions"
                     setShowBadge(false)
                 }
                 val manager = getSystemService(NotificationManager::class.java)
                 manager?.createNotificationChannel(channel)
             }
 
-            val pendingIntent = PendingIntent.getActivity(
-                this,
-                0,
-                Intent(this, MainActivity::class.java),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            )
-
-            val notification: Notification = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
-                .setContentTitle("ZeroX Boost Sidebar Ready")
-                .setContentText("Tap or slide the edge handle over your game to open controls.")
-                .setSmallIcon(R.drawable.ic_notification_gamepad)
-                .setContentIntent(pendingIntent)
-                .setCategory(NotificationCompat.CATEGORY_SERVICE)
-                .setOngoing(true)
-                .setSilent(true)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
-                .build()
+            val notification = buildOverlayNotification(OverlayPreferences.config.value)
 
             val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
@@ -761,27 +922,15 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
     }
 
     private fun registerThermalStatusListenerSafely() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || thermalStatusListener != null) return
-        try {
-            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-            val listener = PowerManager.OnThermalStatusChangedListener { code ->
-                val label = when (code) {
-                    PowerManager.THERMAL_STATUS_NONE -> "Normal (No throttling reported by OS)"
-                    PowerManager.THERMAL_STATUS_LIGHT -> "Light (Minor throttling risk reported by OS)"
-                    PowerManager.THERMAL_STATUS_MODERATE -> "Moderate (Throttling may begin depending on OEM)"
-                    PowerManager.THERMAL_STATUS_SEVERE -> "Severe (OS reports thermal throttling active)"
-                    PowerManager.THERMAL_STATUS_CRITICAL -> "Critical (Heavy thermal throttling active)"
-                    PowerManager.THERMAL_STATUS_EMERGENCY -> "Emergency (Emergency thermal state)"
-                    PowerManager.THERMAL_STATUS_SHUTDOWN -> "Shutdown (Thermal shutdown triggered)"
-                    else -> "Unknown status ($code)"
-                }
-                if (thermalStatus != label) {
-                    thermalStatus = label
-                }
+        if (thermalCallback != null) return
+        val cb: (Int, String) -> Unit = { _, label ->
+            if (thermalStatus != label) {
+                thermalStatus = label
             }
-            pm.addThermalStatusListener(ContextCompat.getMainExecutor(this), listener)
-            thermalStatusListener = listener
-        } catch (_: Throwable) {}
+        }
+        thermalCallback = cb
+        ThermalMonitor.addThermalListenerCallback(cb)
+        ThermalMonitor.registerThermalListener(applicationContext)
     }
 
     private fun unregisterScreenStateReceiverSafely() {
@@ -792,16 +941,12 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
                 unregisterReceiver(receiver)
             } catch (_: Throwable) {}
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val listener = thermalStatusListener as? PowerManager.OnThermalStatusChangedListener
-            thermalStatusListener = null
-            if (listener != null) {
-                try {
-                    val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-                    pm?.removeThermalStatusListener(listener)
-                } catch (_: Throwable) {}
-            }
+        val cb = thermalCallback
+        if (cb != null) {
+            thermalCallback = null
+            ThermalMonitor.removeThermalListenerCallback(cb)
         }
+        ThermalMonitor.unregisterThermalListener(applicationContext)
     }
 
     private fun handleScreenInteractiveChanged(interactive: Boolean) {
@@ -859,21 +1004,20 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         currentBrightnessLevel = clamped
         brightnessWriteJob?.cancel()
         brightnessWriteJob = serviceScope.launch {
-            withContext(Dispatchers.IO) {
-                val writable = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+            val writable = withContext(Dispatchers.IO) {
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
                     Settings.System.canWrite(applicationContext)
-                if (!writable) {
-                    withContext(Dispatchers.Main.immediate) { canWriteSettings = false }
-                    return@withContext
-                }
-                SystemSettingsLock.mutex.withLock {
-                    DeviceControlEngine.setBrightness(
-                        context = applicationContext,
-                        mode = Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
-                        level = clamped
-                    )
-                }
             }
+            if (!writable) {
+                canWriteSettings = false
+                return@launch
+            }
+            DeviceControlEngine.applyManualBrightnessAdjustment(
+                context = applicationContext,
+                database = GameBoostDatabase.getDatabase(applicationContext),
+                mode = Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
+                level = clamped
+            )
         }
     }
 
@@ -954,7 +1098,7 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
                     }
                     if (stats == null) {
                         logEvent("Overlay permission revoked by user. Stopping service safely.")
-                        _lastOverlayError.value = "Display Over Other Apps permission was revoked."
+                        _lastOverlayError.value = "Display Over Other Apps permission was turned off."
                         _isServiceRunning.value = false
                         _isSessionOwnedOverlay.value = false
                         detachOverlayViewsSafely()
@@ -1085,12 +1229,39 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
                 } catch (t: Throwable) {
                     logEvent("Telemetry polling warning: ${t.javaClass.simpleName}: ${t.message}")
                 }
+                if (isSystemLowMemory && availMemory >= 1.0f && !isLowBatteryBackoff) {
+                    isSystemLowMemory = false
+                }
                 val baseCadence = SmartGamingManager.autopilotState.value.monitoringIntervalMs
-                val pollDelay = resolvePollingDelayMs(
+                val standardDelay = resolvePollingDelayMs(
                     mode = mode,
                     profileIntervalMs = baseCadence,
                     isLowBatteryBackoff = isLowBatteryBackoff
                 )
+                val snapshot = ThermalMonitor.getThermalSnapshot(applicationContext)
+                val profile = DeviceCapabilityProbe.getCachedProfile()
+                val isExpanded = mode == HudPollingMode.FULL_SIDEBAR
+                val isReduced = com.example.ui.components.isReducedMotionOrBatterySaverActive(applicationContext)
+                val policy = AdaptivePolicyEngine.evaluate(
+                    capabilityProfile = profile,
+                    thermalSnapshot = snapshot,
+                    isLowMemory = isLowBatteryBackoff || isSystemLowMemory,
+                    availableRamGb = availMemory.toDouble(),
+                    isSessionActive = true,
+                    isHudExpanded = isExpanded,
+                    isReducedMotionActive = isReduced
+                )
+                if (currentAdaptivePolicy != policy) {
+                    currentAdaptivePolicy = policy
+                    if (policy.thermalSeverity >= ProtectionSeverity.WARNING && lastNotifiedThermalSeverity < ProtectionSeverity.WARNING) {
+                        logEvent("Adaptive Policy: elevated thermal severity (${policy.thermalSeverity.name}) -> relaxed telemetry & animations to preserve device stability")
+                        lastNotifiedThermalSeverity = policy.thermalSeverity
+                    } else if (policy.thermalSeverity == ProtectionSeverity.SAFE && lastNotifiedThermalSeverity >= ProtectionSeverity.WARNING) {
+                        logEvent("Adaptive Policy: thermal condition recovered to SAFE -> restored standard telemetry and visuals")
+                        lastNotifiedThermalSeverity = ProtectionSeverity.SAFE
+                    }
+                }
+                val pollDelay = maxOf(standardDelay, policy.telemetryPollIntervalMs)
                 delay(pollDelay)
             }
         }
@@ -1234,7 +1405,7 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         if (!_isAppInForeground.value) {
             isAimTrainerQueued = true
             _pendingAimTrainerOnReturn.value = true
-            aimTrainerStatusHint = "Exit your game & return to ZeroX Boost to open Aim Trainer."
+            aimTrainerStatusHint = "Aim Trainer will open when you return to ZeroX Boost."
             logEvent("Aim Trainer deferred while external game is active")
         } else {
             isAimTrainerQueued = false
@@ -1484,7 +1655,21 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         }
     }
 
+    private fun handleOverlayPermissionRevokedSafely() {
+        logEvent("Overlay permission revoked -> detaching windows and stopping service safely.")
+        _lastOverlayError.value = "Display Over Other Apps permission was turned off."
+        _isServiceRunning.value = false
+        _isSessionOwnedOverlay.value = false
+        detachOverlayViewsSafely()
+        stopForegroundSafely()
+        stopSelf()
+    }
+
     private fun updateOverlayWindowParams(open: Boolean, compact: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+            handleOverlayPermissionRevokedSafely()
+            return
+        }
         val view = rootContainer ?: return
         val wm = windowManager ?: return
         try {
@@ -1503,6 +1688,10 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
     }
 
     private fun syncAssistOverlayWindows(config: OverlayConfig) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+            handleOverlayPermissionRevokedSafely()
+            return
+        }
         val wm = windowManager ?: return
         if (rootContainer == null) return
 
@@ -1516,8 +1705,26 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        // 1. Touch-Passthrough Centered Crosshair
-        if (config.crosshairEnabled) {
+        val autopilot = SmartGamingManager.autopilotState.value
+        val showCrosshair = shouldAttachCrosshairWindow(
+            config = config,
+            isAppInForeground = _isAppInForeground.value,
+            isSessionActive = autopilot.isSessionActive,
+            targetGamePackage = autopilot.targetGamePackage,
+            verifiedForegroundPackage = _verifiedForegroundPackage.value,
+            selfPackage = packageName
+        )
+        val showEdgeGuard = shouldAttachEdgeGuardWindows(
+            config = config,
+            isAppInForeground = _isAppInForeground.value,
+            isSessionActive = autopilot.isSessionActive,
+            targetGamePackage = autopilot.targetGamePackage,
+            verifiedForegroundPackage = _verifiedForegroundPackage.value,
+            selfPackage = packageName
+        )
+
+        // 1. Touch-Passthrough Centered Crosshair (scoped strictly to selected game sessions)
+        if (showCrosshair) {
             val sizePx = (config.crosshairSizeDp.coerceIn(14, 34) * density).toInt()
             val lp = WindowManager.LayoutParams(
                 sizePx,
@@ -1557,8 +1764,8 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
             crosshairView = null
         }
 
-        // 2. Outer Bezel Edge-Touch Blocker (keeps sidebar edge handle unblocked)
-        if (config.edgeTouchGuardEnabled) {
+        // 2. Outer Bezel Edge-Touch Blocker (active ONLY over verified selected target game; keeps sidebar handle unblocked)
+        if (showEdgeGuard) {
             val stripWidthPx = (config.edgeTouchGuardWidthDp.coerceIn(10, 24) * density).toInt()
             val usableH = (bounds.heightPx - bounds.safeTopPx - bounds.safeBottomPx).coerceAtLeast((160 * density).toInt())
             val leftHeightPx = (usableH * 0.70f).toInt().coerceAtLeast((120 * density).toInt())
@@ -1671,17 +1878,37 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+            handleOverlayPermissionRevokedSafely()
+            return
+        }
         val orientationLabel = if (newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE) "Landscape" else "Portrait"
         logEvent("Screen rotation detected ($orientationLabel) -> Re-anchoring overlay safely")
         updateOverlayWindowParams(open = isSidebarOpen, compact = isCompactMode)
         syncAssistOverlayWindows(OverlayPreferences.config.value)
+        reconcileAdaptivePolling()
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            if (!isSystemLowMemory) {
+                isSystemLowMemory = true
+                com.example.ui.components.setThermalOrLowMemoryMotionSuppression(true)
+                logEvent("OS TrimMemory (level=$level) -> suppressing overlay animations and extending telemetry interval")
+                reconcileAdaptivePolling()
+            }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        ThermalMonitor.unregisterThermalListener(applicationContext)
         _isServiceRunning.value = false
         _isSessionOwnedOverlay.value = false
+        _verifiedForegroundPackage.value = null
         _pendingAimTrainerOnReturn.value = false
         isAimTrainerQueued = false
         collapseWindowJob?.cancel()

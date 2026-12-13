@@ -55,7 +55,6 @@ object ConsentManager {
             val consentInformation = UserMessagingPlatform.getConsentInformation(appContext)
 
             val paramsBuilder = ConsentRequestParameters.Builder()
-                .setTagForUnderAgeOfConsent(false)
 
             if (BuildConfig.DEBUG && AdMobConfig.IS_TEST_MODE) {
                 val debugSettings = com.google.android.ump.ConsentDebugSettings.Builder(activity)

@@ -65,6 +65,9 @@ fun ScanScreen(
     onResetEdgeTests: () -> Unit,
     onClearAppCache: () -> Unit,
     onRefreshDiagnostics: () -> Unit,
+    isStorageAnalyzing: Boolean = false,
+    storageAnalysisError: String? = null,
+    onRefreshStorageAnalysis: () -> Unit = onRefreshDiagnostics,
     isPremium: Boolean = false,
     isAutopilotActive: Boolean = false,
     thermalSeverity: ProtectionSeverity = ProtectionSeverity.SAFE,
@@ -81,8 +84,16 @@ fun ScanScreen(
         BackHandler { onBackClick() }
     }
 
-    LaunchedEffect(Unit) {
-        onRefreshDiagnostics()
+    LaunchedEffect(displayData == null, batteryData == null, systemData == null) {
+        if (displayData == null || batteryData == null || systemData == null) {
+            onRefreshDiagnostics()
+        }
+    }
+
+    LaunchedEffect(selectedTab, storageData == null, storageAnalysisError == null) {
+        if (selectedTab == 1 && storageData == null && !isStorageAnalyzing && storageAnalysisError == null) {
+            onRefreshStorageAnalysis()
+        }
     }
 
     val adState by adManager.adState.collectAsState()
@@ -130,7 +141,9 @@ fun ScanScreen(
                             modifier = Modifier
                                 .size(48.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable(onClick = onRefreshDiagnostics)
+                                .clickable {
+                                    if (selectedTab == 1) onRefreshStorageAnalysis() else onRefreshDiagnostics()
+                                }
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = TextPrimary, modifier = Modifier.size(20.dp))
@@ -216,7 +229,7 @@ fun ScanScreen(
 
                                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(
-                                        text = if (isScanning) "Scanning Telemetry..." else if (results.isNotEmpty()) "Scan Complete" else "Hardware Scan",
+                                        text = if (isScanning) "Checking device status..." else if (results.isNotEmpty()) "Check Complete" else "Device Check",
                                         style = MaterialTheme.typography.titleLarge,
                                         color = TextPrimary
                                     )
@@ -251,7 +264,7 @@ fun ScanScreen(
                                 ) {
                                     Icon(Icons.Default.Analytics, contentDescription = null, tint = badgeColor, modifier = Modifier.size(20.dp))
                                     Text(
-                                        text = "Limiter Analysis: ${bottleneckAnalysis.primaryBottleneck.title}",
+                                        text = "Primary Limiter: ${bottleneckAnalysis.primaryBottleneck.title}",
                                         style = MaterialTheme.typography.titleSmall,
                                         color = badgeColor,
                                         fontWeight = FontWeight.Bold
@@ -267,7 +280,7 @@ fun ScanScreen(
                                 HorizontalDivider(color = SurfaceTitaniumBorder)
 
                                 Text(
-                                    text = "Conditional Strategy",
+                                    text = "Suggested Action",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = NeonGreen
                                 )
@@ -296,7 +309,7 @@ fun ScanScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(Icons.Default.Checklist, contentDescription = null, tint = NeonGreen, modifier = Modifier.size(20.dp))
-                                    Text(text = "Pre-Game Check", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                                    Text(text = "Pre-Game Checklist", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
                                 }
 
                                 StatusPillBadge(
@@ -388,11 +401,34 @@ fun ScanScreen(
                 }
 
                 1 -> {
-                    // TAB 1: STORAGE ANALYZER
+                    // TAB 1: STORAGE ANALYZER (On-demand recursive scan only when tab is opened or rescanned)
                     item {
                         val storage = storageData
-                        if (storage != null) {
+                        if (isStorageAnalyzing && storage == null) {
+                            GameBoostLoadingSkeleton(
+                                itemCount = 3,
+                                statusLabel = "Scanning app storage & cache..."
+                            )
+                        } else if (storageAnalysisError != null && storage == null) {
+                            GameBoostErrorBanner(
+                                title = "Storage Scan Failed",
+                                message = storageAnalysisError,
+                                isWarning = true,
+                                actionLabel = "Retry Scan",
+                                onActionClick = onRefreshStorageAnalysis
+                            )
+                        } else if (storage != null) {
                             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                if (isStorageAnalyzing) {
+                                    LinearProgressIndicator(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(4.dp)
+                                            .clip(RoundedCornerShape(2.dp)),
+                                        color = ZeroXAccentBright,
+                                        trackColor = SurfaceTitaniumBorder
+                                    )
+                                }
                                 GameBoostSurfaceCard(
                                     containerColor = SurfaceTitanium,
                                     borderColor = SurfaceTitaniumBorder
@@ -434,7 +470,22 @@ fun ScanScreen(
                                     containerColor = SurfaceTitanium,
                                     borderColor = SurfaceTitaniumBorder
                                 ) {
-                                    Text("App Footprint", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("App Footprint", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                                        TextButton(
+                                            onClick = onRefreshStorageAnalysis,
+                                            enabled = !isStorageAnalyzing,
+                                            modifier = Modifier.heightIn(min = 48.dp)
+                                        ) {
+                                            Icon(Icons.Default.Refresh, contentDescription = null, tint = ZeroXAccentSoft, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Rescan", color = ZeroXAccentSoft, style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
 
                                     SpecRow("Internal Cache", DeviceDiagnosticsEngine.formatBytes(storage.appInternalCacheBytes))
                                     SpecRow("External Cache", DeviceDiagnosticsEngine.formatBytes(storage.appExternalCacheBytes))
@@ -451,7 +502,7 @@ fun ScanScreen(
                                         Button(
                                             onClick = {
                                                 onClearAppCache()
-                                                Toast.makeText(context, "App cache cleared safely", Toast.LENGTH_SHORT).show()
+                                                Toast.makeText(context, "App cache cleared", Toast.LENGTH_SHORT).show()
                                             },
                                             shape = RoundedCornerShape(10.dp),
                                             colors = ButtonDefaults.buttonColors(containerColor = NeonRed.copy(alpha = 0.18f)),
@@ -525,7 +576,29 @@ fun ScanScreen(
                                 }
                             }
                         } else {
-                            GameBoostLoadingSkeleton(itemCount = 3)
+                            GameBoostSurfaceCard(
+                                containerColor = SurfaceTitanium,
+                                borderColor = SurfaceTitaniumBorder
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(Icons.Default.Storage, contentDescription = null, tint = ZeroXAccentBright, modifier = Modifier.size(28.dp))
+                                    Text("App Storage Analyzer", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+                                    Text(
+                                        "Scans ZeroX Boost's app cache and sandbox files on demand.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextSecondary
+                                    )
+                                    PrimaryGradientButton(
+                                        text = "Scan Storage",
+                                        icon = Icons.Default.Search,
+                                        onClick = onRefreshStorageAnalysis
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -568,7 +641,7 @@ fun ScanScreen(
                                     text = if (edgeResponseState.allEdgesTested)
                                         "All 4 edges verified."
                                     else
-                                        "Touch all 4 glowing edges in the canvas above.",
+                                        "Touch all four highlighted edges on the pad above.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (edgeResponseState.allEdgesTested) NeonGreen else TextSecondary
                                 )
@@ -807,7 +880,7 @@ fun ScanScreen(
                                                     try {
                                                         context.startActivity(Intent.createChooser(sendIntent, "Share Diagnostic Report"))
                                                     } catch (_: Exception) {
-                                                        Toast.makeText(context, "No compatible share app found", Toast.LENGTH_SHORT).show()
+                                                        Toast.makeText(context, "No app available to share this report", Toast.LENGTH_SHORT).show()
                                                     }
                                                 },
                                                 modifier = Modifier.size(48.dp)

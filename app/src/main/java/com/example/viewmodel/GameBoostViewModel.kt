@@ -125,6 +125,12 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
     private val _storageData = MutableStateFlow<StorageDiagnosticData?>(null)
     val storageData: StateFlow<StorageDiagnosticData?> = _storageData.asStateFlow()
 
+    private val _isStorageAnalyzing = MutableStateFlow(false)
+    val isStorageAnalyzing: StateFlow<Boolean> = _isStorageAnalyzing.asStateFlow()
+
+    private val _storageAnalysisError = MutableStateFlow<String?>(null)
+    val storageAnalysisError: StateFlow<String?> = _storageAnalysisError.asStateFlow()
+
     private val _displayData = MutableStateFlow<DisplayDiagnosticData?>(null)
     val displayData: StateFlow<DisplayDiagnosticData?> = _displayData.asStateFlow()
 
@@ -260,16 +266,13 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
     fun refreshStats(context: Context) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                refreshStatsInternal(context, forceFresh = true)
+                refreshStatsInternal(context)
             } catch (_: Exception) {}
         }
     }
 
-    private suspend fun refreshStatsInternal(context: Context, forceFresh: Boolean = false): DeviceStats = withContext(Dispatchers.IO) {
-        if (forceFresh) {
-            DeviceMonitor.invalidateCache()
-        }
-        val stats = DeviceMonitor.getDeviceStatsCached(context, maxAgeMs = if (forceFresh) 0L else 1500L)
+    private suspend fun refreshStatsInternal(context: Context): DeviceStats = withContext(Dispatchers.IO) {
+        val stats = DeviceMonitor.getDeviceStatsCached(context, maxAgeMs = 1_500L)
         _deviceStats.update { stats }
 
         val protection = GamingProtectionEngine.evaluate(
@@ -286,7 +289,8 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
         )
 
         val netStats = NetworkMonitor.getNetworkStats(context)
-        _networkStats.update { current ->
+        val mergedNet = run {
+            val current = _networkStats.value
             netStats.copy(
                 pingMs = current.pingMs,
                 secondaryPingMs = current.secondaryPingMs,
@@ -307,18 +311,21 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
                 throughputNote = current.throughputNote
             )
         }
+        _networkStats.update { mergedNet }
 
-        val bottleneck = GamingPerformanceAssistant.analyzeBottlenecks(stats, _networkStats.value)
+        val bottleneck = GamingPerformanceAssistant.analyzeBottlenecks(stats, mergedNet)
         _bottleneckAnalysis.update { bottleneck }
-        SmartGamingManager.updateNetworkTelemetry(_networkStats.value)
+        SmartGamingManager.updateNetworkTelemetry(mergedNet)
         SmartGamingManager.refreshUsageAccessStatus(context)
 
         val healthReport = ZeroXSmartIntelligenceEngine.collectAndEvaluate(
             context = context,
-            existingNetworkStats = _networkStats.value,
+            existingNetworkStats = mergedNet,
             sessionSeconds = _benchmarkSeconds.value,
             longSessionThresholdMinutes = overlayConfig.value.longSessionReminderMinutes,
-            statsOverride = stats
+            statsOverride = stats,
+            precomputedProtection = protection,
+            reuseExistingNetworkStats = true
         )
         _deviceHealthReport.update { healthReport }
 
@@ -328,23 +335,29 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
         )
         _cpuTelemetry.update { cpuSnapshot }
 
-        refreshDiagnosticsInternal(context, stats)
-        evaluateAdvisorRules()
+        // Routine refresh reads fast display/battery/compatibility telemetry without recursive storage scans.
+        refreshDiagnosticsInternal(context, stats, includeStorageScan = false)
+        evaluateAdvisorRules(precomputedAllRules = healthReport.evaluatedAdvisorRules)
         stats
     }
 
-    fun evaluateAdvisorRules() {
-        val recs = PerformanceAdvisorEngine.evaluateAllRules(
-            stats = _deviceStats.value,
-            netStats = _networkStats.value,
-            fpsAvailable = false,
-            dismissedRuleIds = _dismissedRuleIds.value
-        )
+    fun evaluateAdvisorRules(precomputedAllRules: List<AdvisorRecommendation>? = null) {
+        val dismissed = _dismissedRuleIds.value
+        val recs = if (precomputedAllRules != null) {
+            if (dismissed.isEmpty()) precomputedAllRules else precomputedAllRules.filter { !dismissed.contains(it.ruleId) }
+        } else {
+            PerformanceAdvisorEngine.evaluateAllRules(
+                stats = _deviceStats.value,
+                netStats = _networkStats.value,
+                fpsAvailable = false,
+                dismissedRuleIds = dismissed
+            )
+        }
         _activeRecommendations.update { recs }
 
-        viewModelScope.launch {
-            for (rec in recs) {
-                gameSpaceRepository.saveAdvisorRecommendation(rec)
+        if (recs.isNotEmpty()) {
+            viewModelScope.launch {
+                gameSpaceRepository.syncActiveAdvisorRecommendations(recs)
             }
         }
     }
@@ -365,16 +378,43 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun refreshDiagnostics(context: Context) {
+    fun refreshDiagnostics(context: Context, includeStorageScan: Boolean = false) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                refreshDiagnosticsInternal(context, _deviceStats.value)
+                refreshDiagnosticsInternal(context, _deviceStats.value, includeStorageScan = includeStorageScan)
             } catch (_: Exception) {}
         }
     }
 
-    private fun refreshDiagnosticsInternal(context: Context, currentStats: DeviceStats) {
-        val storage = DeviceDiagnosticsEngine.analyzeStorage(context)
+    fun refreshStorageAnalysis(context: Context) {
+        if (_isStorageAnalyzing.value) return
+        _isStorageAnalyzing.update { true }
+        _storageAnalysisError.update { null }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val storage = DeviceDiagnosticsEngine.analyzeStorage(context)
+                _storageData.update { storage }
+                refreshDiagnosticsInternal(context, _deviceStats.value, includeStorageScan = false)
+            } catch (e: Exception) {
+                _storageAnalysisError.update { e.message ?: "Unable to scan app storage." }
+            } finally {
+                _isStorageAnalyzing.update { false }
+            }
+        }
+    }
+
+    private fun refreshDiagnosticsInternal(
+        context: Context,
+        currentStats: DeviceStats,
+        includeStorageScan: Boolean = false
+    ) {
+        val storage = if (includeStorageScan) {
+            val scanned = DeviceDiagnosticsEngine.analyzeStorage(context)
+            _storageData.update { scanned }
+            scanned
+        } else {
+            _storageData.value
+        }
         val display = DeviceDiagnosticsEngine.analyzeDisplay(context)
         val battery = DeviceDiagnosticsEngine.analyzeBattery(context)
         val system = DeviceDiagnosticsEngine.analyzeSystemCompatibility(context)
@@ -386,7 +426,6 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
             system = system,
             deviceStats = currentStats
         )
-        _storageData.update { storage }
         _displayData.update { display }
         _batteryData.update { battery }
         _systemData.update { system }
@@ -416,7 +455,7 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun clearAppCache(context: Context): Long {
         val freed = DeviceDiagnosticsEngine.clearAppCache(context)
-        refreshDiagnostics(context)
+        refreshStorageAnalysis(context)
         return freed
     }
 
@@ -428,9 +467,9 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
             val (stats, burstResult) = coroutineScope {
                 val statsDeferred = async(Dispatchers.IO) {
                     try {
-                        refreshStatsInternal(context, forceFresh = true)
+                        refreshStatsInternal(context)
                     } catch (_: Exception) {
-                        DeviceMonitor.getDeviceStats(context)
+                        DeviceMonitor.getDeviceStatsCached(context, maxAgeMs = 1_500L)
                     }
                 }
                 val burstDeferred = async(Dispatchers.IO) {
@@ -744,11 +783,22 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
     internal var transientCacheReleaseCount: Int = 0
         private set
 
-    fun releaseTransientUiCaches() {
+    fun releaseTransientUiCaches(includeDiagnosticCaches: Boolean = false) {
         transientCacheReleaseCount += 1
         GameSpaceManager.clearIconCache()
         if (_installedApps.value.isNotEmpty()) {
             _installedApps.update { emptyList() }
+        }
+        if (includeDiagnosticCaches) {
+            _storageData.update { null }
+            _storageAnalysisError.update { null }
+            _displayData.update { null }
+            _batteryData.update { null }
+            _systemData.update { null }
+            _diagnosticReport.update { null }
+            if (_diagnosticResults.value.isNotEmpty()) {
+                _diagnosticResults.update { emptyList() }
+            }
         }
     }
 
@@ -791,7 +841,7 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
                     fpsLock = 60,
                     isInstalled = GameSpaceManager.isPackageInstalled(context, trimmedPkg),
                     isInLibrary = true,
-                    customNotes = "Added to personal Gaming Space vault.",
+                    customNotes = "Added to Gaming Space library.",
                     recommendedGraphics = "Smooth / Medium",
                     recommendedFpsCap = "30–60 FPS",
                     shadowSetting = "Disabled",
@@ -945,6 +995,7 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
                         restoreResult.permissionUnavailable.isNotEmpty()
                     )
                 refreshDeviceControlData(appContext)
+                syncGamePreparationStateFromDisk(appContext)
                 if (!hasUnresolvedProfile && !hasUnresolvedQb) {
                     _isNoHudSessionActive.update { false }
                     _activeMonitoredGame.update { null }
@@ -1191,19 +1242,23 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
             val mappedProfileType = DeviceControlEngine.mapGamePerformanceModeToProfile(profile.performanceMode)
             SmartGamingManager.setTargetProfile(mappedProfileType)
 
-            // Load matching saved Smart Aim profile if available
-            val matchingAimProfile = savedProfiles.value.firstOrNull {
-                it.gameName.equals(profile.name, ignoreCase = true)
-            }
-            if (matchingAimProfile != null && smartAimControlState.value.isMasterEnabled) {
-                SmartAimOptimizerEngine.setActiveProfile(matchingAimProfile)
-            }
-
             if (isNoHud) {
                 _isNoHudSessionActive.update { true }
             }
 
             viewModelScope.launch {
+                if (smartAimControlState.value.isMasterEnabled) {
+                    val profilesSnapshot = savedProfiles.value.ifEmpty {
+                        try { aimRepository.savedProfilesFlow.first() } catch (_: Exception) { emptyList() }
+                    }
+                    val matchingAimProfile = profilesSnapshot.firstOrNull {
+                        it.gameName.equals(profile.name, ignoreCase = true)
+                    }
+                    if (matchingAimProfile != null) {
+                        SmartAimOptimizerEngine.setActiveProfile(matchingAimProfile)
+                    }
+                }
+
                 val updated = profile.copy(lastPlayedTimestamp = System.currentTimeMillis())
                 gameSpaceRepository.saveProfile(updated)
 
@@ -1438,6 +1493,7 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
                     SessionRestorationCoordinator.restoreAllSessionSettings(context.applicationContext, database)
                 }
                 refreshDeviceControlData(context.applicationContext)
+                syncGamePreparationStateFromDisk(context.applicationContext)
                 _activeMonitoredGame.update { null }
                 _isNoHudSessionActive.update { false }
             } finally {
@@ -1559,27 +1615,49 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
                 snapshots = snapshots
             )
 
-                gameSpaceRepository.saveSessionReport(report)
-                if (SmartGamingManager.autopilotState.value.isSessionActive) {
-                    SmartGamingManager.stopSmartGamingSession(context.applicationContext, database)
-                } else {
-                    SessionRestorationCoordinator.restoreAllSessionSettings(context.applicationContext, database)
-                }
-                refreshDeviceControlData(context.applicationContext)
-                SmartAimOptimizerEngine.recordSessionFeedback(
-                    game = capturedTitle,
-                    mode = smartAimControlState.value.activeMode,
-                    ratingNote = "Duration ${actualElapsedSeconds}s, Peak temp $peakTempText."
-                )
-                // Clear remaining session state only after restoration has been handled
-                _activeMonitoredGame.update { null }
-                currentSnapshots.clear()
-                activeSessionStartTimeMs = 0L
-                activeSessionStartElapsedMs = 0L
+            gameSpaceRepository.saveSessionReport(report)
+            if (SmartGamingManager.autopilotState.value.isSessionActive) {
+                SmartGamingManager.stopSmartGamingSession(context.applicationContext, database)
+            } else {
+                SessionRestorationCoordinator.restoreAllSessionSettings(context.applicationContext, database)
+            }
+            refreshDeviceControlData(context.applicationContext)
+            syncGamePreparationStateFromDisk(context.applicationContext)
+            SmartAimOptimizerEngine.recordSessionFeedback(
+                game = capturedTitle,
+                mode = smartAimControlState.value.activeMode,
+                ratingNote = "Duration ${actualElapsedSeconds}s, Peak temp $peakTempText."
+            )
+            // Clear remaining session state only after restoration has been handled
+            _activeMonitoredGame.update { null }
+            currentSnapshots.clear()
+            activeSessionStartTimeMs = 0L
+            activeSessionStartElapsedMs = 0L
             } finally {
                 _isRestoringSession.update { false }
                 isEndingBenchmarkSession.set(false)
             }
+        }
+    }
+
+    fun updateSessionUserReportedFps(
+        sessionId: String,
+        userReportedFps: Float?,
+        onResult: ((Boolean) -> Unit)? = null
+    ) {
+        if (sessionId.isBlank()) {
+            onResult?.invoke(false)
+            return
+        }
+        if (userReportedFps != null &&
+            ManualFpsValidator.validateNumber(userReportedFps) !is ManualFpsValidationResult.Valid
+        ) {
+            onResult?.invoke(false)
+            return
+        }
+        viewModelScope.launch {
+            val saved = gameSpaceRepository.updateSessionUserReportedFps(sessionId, userReportedFps)
+            onResult?.invoke(saved)
         }
     }
 
@@ -1647,6 +1725,9 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
     private val _deviceCapabilities = MutableStateFlow(DeviceCapabilities())
     val deviceCapabilities: StateFlow<DeviceCapabilities> = _deviceCapabilities.asStateFlow()
 
+    private val _deviceCapabilityProfile = MutableStateFlow<DeviceCapabilityProfile?>(null)
+    val deviceCapabilityProfile: StateFlow<DeviceCapabilityProfile?> = _deviceCapabilityProfile.asStateFlow()
+
     private val _currentControlState = MutableStateFlow(SystemControlState())
     val currentControlState: StateFlow<SystemControlState> = _currentControlState.asStateFlow()
 
@@ -1656,12 +1737,24 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
     private val _profileApplyMessage = MutableStateFlow<String?>(null)
     val profileApplyMessage: StateFlow<String?> = _profileApplyMessage.asStateFlow()
 
+    fun probeDeviceCapabilities(context: Context, force: Boolean = false) {
+        if (hasLiveInProcessSession()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val profile = DeviceCapabilityProbe.probe(context, force)
+            _deviceCapabilityProfile.update { profile }
+        }
+    }
+
     fun refreshDeviceControlData(context: Context) {
         viewModelScope.launch(Dispatchers.IO) {
             val caps = DeviceControlEngine.detectCapabilities(context)
             val state = DeviceControlEngine.getCurrentControlState(context)
             _deviceCapabilities.update { caps }
             _currentControlState.update { state }
+            if (_deviceCapabilityProfile.value == null) {
+                val profile = DeviceCapabilityProbe.probe(context, false)
+                _deviceCapabilityProfile.update { profile }
+            }
         }
     }
 
@@ -1683,9 +1776,9 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
             }
             refreshDeviceControlData(context)
             if (success) {
-                _profileApplyMessage.update { "Applied ${profileType.displayName} successfully." }
+                _profileApplyMessage.update { "Applied ${profileType.displayName}." }
             } else {
-                _profileApplyMessage.update { "Profile applied partially. Authorization required for some system settings." }
+                _profileApplyMessage.update { "Profile partially applied. Grant the requested permissions for full changes." }
             }
         }
     }
@@ -1695,8 +1788,9 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
             val result = SessionRestorationCoordinator.restoreAllSessionSettings(context, database)
             val success = result.restoredAny || result.clearedBaseline
             refreshDeviceControlData(context)
+            syncGamePreparationStateFromDisk(context.applicationContext)
             if (success) {
-                _profileApplyMessage.update { "Restored pre-optimization system settings." }
+                _profileApplyMessage.update { "Restored original system settings." }
             } else {
                 _profileApplyMessage.update { "No saved original settings found to restore." }
             }
@@ -1705,7 +1799,7 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun updateBrightness(context: Context, mode: Int, level: Int) {
         viewModelScope.launch(Dispatchers.IO) {
-            DeviceControlEngine.setBrightness(context, mode, level)
+            DeviceControlEngine.applyManualBrightnessAdjustment(context, database, mode, level)
             refreshDeviceControlData(context)
         }
     }
@@ -1880,6 +1974,7 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             SmartGamingManager.stopSmartGamingSession(context, database)
             refreshDeviceControlData(context)
+            syncGamePreparationStateFromDisk(context.applicationContext)
         }
     }
 
@@ -1936,6 +2031,26 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
                     isActive = if (!hasBaseline && !workloadSuspended) false else (current.isActive || persistedActive)
                 )
             }
+        }
+    }
+
+    private suspend fun syncGamePreparationStateFromDisk(appContext: Context) {
+        val workloadSuspended = withContext(Dispatchers.IO) {
+            GamePreparationManager.readPersistedWorkloadSuspended(appContext)
+        }
+        val persistedActive = withContext(Dispatchers.IO) {
+            GamePreparationManager.isPreparationActive(appContext)
+        }
+        val hasBaseline = withContext(Dispatchers.IO) {
+            (try { deviceControlDao.getSavedSystemState() != null } catch (_: Exception) { false }) ||
+                QuickBoostEngine.hasActiveChanges(appContext)
+        }
+        _gamePreparationState.update { current ->
+            current.copy(
+                isActive = persistedActive || workloadSuspended || hasBaseline,
+                isBackgroundWorkloadSuspended = workloadSuspended,
+                hasPendingBaseline = hasBaseline
+            )
         }
     }
 

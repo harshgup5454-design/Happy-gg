@@ -105,6 +105,7 @@ class MainActivity : ComponentActivity() {
     private val pendingRouteState = mutableStateOf<String?>(null)
     private val pendingAimTabState = mutableIntStateOf(0)
     private val pendingCompanionAckState = mutableStateOf(false)
+    private var viewModelRef: GameBoostViewModel? = null
 
     private fun handleDeepLinkIntent(intent: Intent?) {
         val target = intent?.getStringExtra(GamingOverlayService.EXTRA_TARGET_ROUTE)
@@ -144,12 +145,29 @@ class MainActivity : ComponentActivity() {
                 level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
                 level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
 
-        internal fun trimTransientCachesForMemoryLevel(level: Int): Boolean {
+        internal fun trimTransientCachesForMemoryLevel(
+            level: Int,
+            viewModel: GameBoostViewModel? = null
+        ): Boolean {
             if (!shouldTrimTransientCaches(level)) return false
             GameSpaceManager.clearIconCache()
             DeviceMonitor.invalidateCache()
+            viewModel?.releaseTransientUiCaches(includeDiagnosticCaches = true)
             return true
         }
+
+        internal fun isAdSdkStartupEligible(
+            isOnboardingCompleted: Boolean,
+            showSplash: Boolean,
+            isGamingSessionActive: Boolean,
+            isOverlayHudRunning: Boolean,
+            isNoHudSessionActive: Boolean
+        ): Boolean =
+            isOnboardingCompleted &&
+                !showSplash &&
+                !isGamingSessionActive &&
+                !isOverlayHudRunning &&
+                !isNoHudSessionActive
     }
 
     override fun onPause() {
@@ -157,14 +175,20 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
+    override fun onStop() {
+        viewModelRef?.releaseTransientUiCaches(includeDiagnosticCaches = true)
+        super.onStop()
+    }
+
     override fun onDestroy() {
         DeviceControlEngine.clearSustainedPerformanceMode(this)
+        viewModelRef = null
         super.onDestroy()
     }
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        trimTransientCachesForMemoryLevel(level)
+        trimTransientCachesForMemoryLevel(level, viewModelRef)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -174,6 +198,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             GameBoostTheme {
                 val viewModel: GameBoostViewModel = viewModel()
+                SideEffect {
+                    viewModelRef = viewModel
+                }
                 val navController = rememberNavController()
 
                 val lifecycleOwner = LocalLifecycleOwner.current
@@ -193,9 +220,11 @@ class MainActivity : ComponentActivity() {
                 }
                 var openGamePrepConfirmOnEnter by rememberSaveable { mutableStateOf(false) }
 
+                val latestOnboardingCompleted by rememberUpdatedState(isOnboardingCompleted)
+                val latestShowSplash by rememberUpdatedState(showSplash)
+
                 LaunchedEffect(Unit) {
                     GooglePlayBillingManager.initialize(applicationContext)
-                    GoogleAdMobManager.startConsentAndSdkFlow(this@MainActivity)
                     GamingCompanionNotifier.ensureNotificationChannels(applicationContext)
                     val companionSettings = GamingCompanionPreferences.getSettings(applicationContext)
                     GamingCompanionScheduler.syncAllSchedules(applicationContext, companionSettings)
@@ -240,9 +269,16 @@ class MainActivity : ComponentActivity() {
                                 viewModel.refreshDeviceControlData(applicationContext)
                                 viewModel.checkPendingRecoveryOnResume(applicationContext)
                                 val online = GoogleAdMobManager.refreshNetworkStatus(applicationContext)
-                                if (online && !GoogleAdMobManager.adState.value.canRequestAds) {
+                                val eligibleForAds = isAdSdkStartupEligible(
+                                    isOnboardingCompleted = latestOnboardingCompleted,
+                                    showSplash = latestShowSplash,
+                                    isGamingSessionActive = viewModel.isBenchmarking.value || viewModel.autopilotState.value.isSessionActive,
+                                    isOverlayHudRunning = GamingOverlayService.isServiceRunning.value,
+                                    isNoHudSessionActive = viewModel.isNoHudSessionActive.value
+                                )
+                                if (eligibleForAds && online && !GoogleAdMobManager.adState.value.canRequestAds) {
                                     GoogleAdMobManager.startConsentAndSdkFlow(this@MainActivity)
-                                } else if (online && GoogleAdMobManager.adState.value.isSdkInitialized) {
+                                } else if (eligibleForAds && online && GoogleAdMobManager.adState.value.isSdkInitialized) {
                                     InterstitialAdManager.preloadIfEligible(
                                         context = applicationContext,
                                         eligibilityContext = InterstitialEligibilityContext(
@@ -253,7 +289,7 @@ class MainActivity : ComponentActivity() {
                                             isNoHudSessionActive = viewModel.isNoHudSessionActive.value,
                                             isOverlayHudRunning = GamingOverlayService.isServiceRunning.value,
                                             isRestoringSession = viewModel.isRestoringSession.value,
-                                            isPermissionOrDialogActive = viewModel.sessionLaunchPrompt.value != null || !isOnboardingCompleted,
+                                            isPermissionOrDialogActive = viewModel.sessionLaunchPrompt.value != null || !latestOnboardingCompleted,
                                             isAppInForeground = true,
                                             thermalSeverity = viewModel.protectionStatus.value.overallSeverity
                                         )
@@ -292,56 +328,19 @@ class MainActivity : ComponentActivity() {
                 )
 
                 var isSidebarOpen by remember { mutableStateOf(false) }
+                // Root-only collectors needed across chrome, sustained mode, ad gating, and sidebar.
+                // Route-exclusive collectors live inside their NavHost composable destinations.
                 val deviceStats by viewModel.deviceStats.collectAsStateWithLifecycle()
                 val networkStats by viewModel.networkStats.collectAsStateWithLifecycle()
-                val gameProfiles by viewModel.gameProfiles.collectAsStateWithLifecycle()
-                val gamePreparationState by viewModel.gamePreparationState.collectAsStateWithLifecycle()
-                val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
-                val isLoadingApps by viewModel.isLoadingApps.collectAsStateWithLifecycle()
-                val savedProfiles by viewModel.savedProfiles.collectAsStateWithLifecycle()
-                val calibrationHistory by viewModel.calibrationHistory.collectAsStateWithLifecycle()
-                val trainingHistory by viewModel.trainingHistory.collectAsStateWithLifecycle()
-                val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
-                val diagnosticResults by viewModel.diagnosticResults.collectAsStateWithLifecycle()
-                val bottleneckAnalysis by viewModel.bottleneckAnalysis.collectAsStateWithLifecycle()
-                val preGameChecklist by viewModel.preGameChecklist.collectAsStateWithLifecycle()
                 val isBenchmarking by viewModel.isBenchmarking.collectAsStateWithLifecycle()
-                val benchmarkSeconds by viewModel.benchmarkSeconds.collectAsStateWithLifecycle()
-                val isSpeedTesting by viewModel.isSpeedTesting.collectAsStateWithLifecycle()
-                val speedTestProgress by viewModel.speedTestProgress.collectAsStateWithLifecycle()
-                val networkHistory by viewModel.networkHistory.collectAsStateWithLifecycle()
-                val benchmarkSessions by viewModel.benchmarkSessions.collectAsStateWithLifecycle()
-                val benchmarkLabResults by viewModel.benchmarkLabResults.collectAsStateWithLifecycle()
                 val isLabRunning by viewModel.isLabRunning.collectAsStateWithLifecycle()
-                val labProgress by viewModel.labProgress.collectAsStateWithLifecycle()
-                val activeLabWorkload by viewModel.activeLabWorkload.collectAsStateWithLifecycle()
-                val labTelemetryTemp by viewModel.labTelemetryTemp.collectAsStateWithLifecycle()
-                val labTelemetryThermal by viewModel.labTelemetryThermal.collectAsStateWithLifecycle()
-                val storageData by viewModel.storageData.collectAsStateWithLifecycle()
-                val displayData by viewModel.displayData.collectAsStateWithLifecycle()
-                val batteryData by viewModel.batteryData.collectAsStateWithLifecycle()
-                val systemData by viewModel.systemData.collectAsStateWithLifecycle()
-                val diagnosticReport by viewModel.diagnosticReport.collectAsStateWithLifecycle()
-                val edgeResponseState by viewModel.edgeResponseState.collectAsStateWithLifecycle()
-                val lastSwipeResult by viewModel.lastSwipeResult.collectAsStateWithLifecycle()
-                val activeRecommendations by viewModel.activeRecommendations.collectAsStateWithLifecycle()
-                val deviceCapabilities by viewModel.deviceCapabilities.collectAsStateWithLifecycle()
-                val currentControlState by viewModel.currentControlState.collectAsStateWithLifecycle()
-                val savedSystemState by viewModel.savedSystemState.collectAsStateWithLifecycle()
-                val profileApplyMessage by viewModel.profileApplyMessage.collectAsStateWithLifecycle()
-                val smartAimControlState by viewModel.smartAimControlState.collectAsStateWithLifecycle()
-                val gyroscopeState by viewModel.gyroscopeState.collectAsStateWithLifecycle()
-                val aimDeviceSpecs by viewModel.aimDeviceSpecs.collectAsStateWithLifecycle()
                 val autopilotState by viewModel.autopilotState.collectAsStateWithLifecycle()
-                val backgroundApps by viewModel.backgroundApps.collectAsStateWithLifecycle()
                 val protectionStatus by viewModel.protectionStatus.collectAsStateWithLifecycle()
-                val cpuTelemetry by viewModel.cpuTelemetry.collectAsStateWithLifecycle()
-                val deviceHealthReport by viewModel.deviceHealthReport.collectAsStateWithLifecycle()
                 val overlayConfig by viewModel.overlayConfig.collectAsStateWithLifecycle()
                 val sessionLaunchPrompt by viewModel.sessionLaunchPrompt.collectAsStateWithLifecycle()
-                val pendingRecoveryState by viewModel.pendingRecoveryState.collectAsStateWithLifecycle()
                 val isNoHudSessionActive by viewModel.isNoHudSessionActive.collectAsStateWithLifecycle()
                 val isRestoringSession by viewModel.isRestoringSession.collectAsStateWithLifecycle()
+                val isOverlayHudRunning by GamingOverlayService.isServiceRunning.collectAsStateWithLifecycle()
                 val entitlement by MembershipManager.entitlement.collectAsStateWithLifecycle()
                 val adManagerState by GoogleAdMobManager.adState.collectAsStateWithLifecycle()
 
@@ -350,7 +349,24 @@ class MainActivity : ComponentActivity() {
                     viewModel.checkPendingRecoveryOnResume(applicationContext)
                 }
 
+                val isGamingSessionActive = isBenchmarking || autopilotState.isSessionActive
+                val canStartAdsNow = isAdSdkStartupEligible(
+                    isOnboardingCompleted = isOnboardingCompleted,
+                    showSplash = showSplash,
+                    isGamingSessionActive = isGamingSessionActive,
+                    isOverlayHudRunning = isOverlayHudRunning,
+                    isNoHudSessionActive = isNoHudSessionActive
+                )
+
+                LaunchedEffect(canStartAdsNow, adManagerState.canRequestAds, adManagerState.isNetworkAvailable) {
+                    if (canStartAdsNow && !adManagerState.canRequestAds) {
+                        GoogleAdMobManager.refreshNetworkStatus(applicationContext)
+                        GoogleAdMobManager.startConsentAndSdkFlow(this@MainActivity)
+                    }
+                }
+
                 LaunchedEffect(
+                    canStartAdsNow,
                     adManagerState.canRequestAds,
                     adManagerState.isSdkInitialized,
                     adManagerState.isNetworkAvailable,
@@ -358,7 +374,8 @@ class MainActivity : ComponentActivity() {
                 ) {
                     if (entitlement.isPremium) {
                         InterstitialAdManager.clearLoadedAd()
-                    } else if (adManagerState.canRequestAds &&
+                    } else if (canStartAdsNow &&
+                        adManagerState.canRequestAds &&
                         adManagerState.isSdkInitialized &&
                         adManagerState.isNetworkAvailable
                     ) {
@@ -366,11 +383,11 @@ class MainActivity : ComponentActivity() {
                             context = applicationContext,
                             eligibilityContext = InterstitialEligibilityContext(
                                 isPremium = false,
-                                isGamingSessionActive = isBenchmarking || autopilotState.isSessionActive,
+                                isGamingSessionActive = isGamingSessionActive,
                                 isAutopilotSessionActive = autopilotState.isSessionActive,
                                 isBenchmarking = isBenchmarking,
                                 isNoHudSessionActive = isNoHudSessionActive,
-                                isOverlayHudRunning = GamingOverlayService.isServiceRunning.value,
+                                isOverlayHudRunning = isOverlayHudRunning,
                                 isRestoringSession = isRestoringSession,
                                 isPermissionOrDialogActive = sessionLaunchPrompt != null || !isOnboardingCompleted,
                                 isAppInForeground = true,
@@ -653,6 +670,16 @@ class MainActivity : ComponentActivity() {
                                                     .widthIn(max = 720.dp)
                                             ) {
                                     composable(Screen.Dashboard.route) {
+                                        val bottleneckAnalysis by viewModel.bottleneckAnalysis.collectAsStateWithLifecycle()
+                                        val activeRecommendations by viewModel.activeRecommendations.collectAsStateWithLifecycle()
+                                        val gameProfiles by viewModel.gameProfiles.collectAsStateWithLifecycle()
+                                        val benchmarkSessions by viewModel.benchmarkSessions.collectAsStateWithLifecycle()
+                                        val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
+                                        val benchmarkSeconds by viewModel.benchmarkSeconds.collectAsStateWithLifecycle()
+                                        val smartAimControlState by viewModel.smartAimControlState.collectAsStateWithLifecycle()
+                                        val cpuTelemetry by viewModel.cpuTelemetry.collectAsStateWithLifecycle()
+                                        val deviceHealthReport by viewModel.deviceHealthReport.collectAsStateWithLifecycle()
+                                        val pendingRecoveryState by viewModel.pendingRecoveryState.collectAsStateWithLifecycle()
                                         DashboardScreen(
                                             stats = deviceStats,
                                             networkStats = networkStats,
@@ -810,6 +837,7 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                     composable(Screen.GamingSession.route) {
+                                        val benchmarkSeconds by viewModel.benchmarkSeconds.collectAsStateWithLifecycle()
                                         GamingSessionScreen(
                                             stats = deviceStats,
                                             networkStats = networkStats,
@@ -868,12 +896,19 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                     composable(Screen.DeviceControl.route) {
+                                        val deviceCapabilities by viewModel.deviceCapabilities.collectAsStateWithLifecycle()
+                                        val deviceCapabilityProfile by viewModel.deviceCapabilityProfile.collectAsStateWithLifecycle()
+                                        val currentControlState by viewModel.currentControlState.collectAsStateWithLifecycle()
+                                        val savedSystemState by viewModel.savedSystemState.collectAsStateWithLifecycle()
+                                        val profileApplyMessage by viewModel.profileApplyMessage.collectAsStateWithLifecycle()
                                         DeviceControlScreen(
                                             capabilities = deviceCapabilities,
+                                            capabilityProfile = deviceCapabilityProfile,
                                             controlState = currentControlState,
                                             savedSystemState = savedSystemState,
                                             profileApplyMessage = profileApplyMessage,
                                             onRefreshCapabilities = { ctx -> viewModel.refreshDeviceControlData(ctx) },
+                                            onProbeCapabilities = { ctx -> viewModel.probeDeviceCapabilities(ctx, false) },
                                             onApplyProfile = { ctx, profileType, onPermReq ->
                                                 viewModel.applyOptimizationProfile(ctx, profileType, onPermReq)
                                             },
@@ -895,6 +930,8 @@ class MainActivity : ComponentActivity() {
                                     }
                                     composable(Screen.SmartGaming.route) {
                                         var autopilotPermFeedback by remember { mutableStateOf<String?>(null) }
+                                        val backgroundApps by viewModel.backgroundApps.collectAsStateWithLifecycle()
+                                        val gameProfiles by viewModel.gameProfiles.collectAsStateWithLifecycle()
                                         SmartGamingDashboard(
                                             deviceStats = deviceStats,
                                             autopilotState = autopilotState,
@@ -945,12 +982,27 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                     composable(Screen.Scan.route) {
+                                        val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
+                                        val diagnosticResults by viewModel.diagnosticResults.collectAsStateWithLifecycle()
+                                        val bottleneckAnalysis by viewModel.bottleneckAnalysis.collectAsStateWithLifecycle()
+                                        val preGameChecklist by viewModel.preGameChecklist.collectAsStateWithLifecycle()
+                                        val storageData by viewModel.storageData.collectAsStateWithLifecycle()
+                                        val isStorageAnalyzing by viewModel.isStorageAnalyzing.collectAsStateWithLifecycle()
+                                        val storageAnalysisError by viewModel.storageAnalysisError.collectAsStateWithLifecycle()
+                                        val displayData by viewModel.displayData.collectAsStateWithLifecycle()
+                                        val batteryData by viewModel.batteryData.collectAsStateWithLifecycle()
+                                        val systemData by viewModel.systemData.collectAsStateWithLifecycle()
+                                        val diagnosticReport by viewModel.diagnosticReport.collectAsStateWithLifecycle()
+                                        val edgeResponseState by viewModel.edgeResponseState.collectAsStateWithLifecycle()
+                                        val lastSwipeResult by viewModel.lastSwipeResult.collectAsStateWithLifecycle()
                                         ScanScreen(
                                             isScanning = isScanning,
                                             results = diagnosticResults,
                                             bottleneckAnalysis = bottleneckAnalysis,
                                             checklist = preGameChecklist,
                                             storageData = storageData,
+                                            isStorageAnalyzing = isStorageAnalyzing,
+                                            storageAnalysisError = storageAnalysisError,
                                             displayData = displayData,
                                             batteryData = batteryData,
                                             systemData = systemData,
@@ -964,6 +1016,7 @@ class MainActivity : ComponentActivity() {
                                             onResetEdgeTests = { viewModel.resetEdgeTests() },
                                             onClearAppCache = { viewModel.clearAppCache(applicationContext) },
                                             onRefreshDiagnostics = { viewModel.refreshDiagnostics(applicationContext) },
+                                            onRefreshStorageAnalysis = { viewModel.refreshStorageAnalysis(applicationContext) },
                                             isPremium = entitlement.isPremium,
                                             isAutopilotActive = autopilotState.isSessionActive,
                                             thermalSeverity = protectionStatus.overallSeverity,
@@ -971,6 +1024,9 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                     composable(Screen.Network.route) {
+                                        val isSpeedTesting by viewModel.isSpeedTesting.collectAsStateWithLifecycle()
+                                        val speedTestProgress by viewModel.speedTestProgress.collectAsStateWithLifecycle()
+                                        val networkHistory by viewModel.networkHistory.collectAsStateWithLifecycle()
                                         NetworkScreen(
                                             stats = networkStats,
                                             isSpeedTesting = isSpeedTesting,
@@ -987,6 +1043,11 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                     composable(Screen.Profiles.route) {
+                                        val gameProfiles by viewModel.gameProfiles.collectAsStateWithLifecycle()
+                                        val benchmarkSeconds by viewModel.benchmarkSeconds.collectAsStateWithLifecycle()
+                                        val benchmarkSessions by viewModel.benchmarkSessions.collectAsStateWithLifecycle()
+                                        val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
+                                        val isLoadingApps by viewModel.isLoadingApps.collectAsStateWithLifecycle()
                                         GamingSpaceScreen(
                                             profiles = gameProfiles,
                                             deviceStats = deviceStats,
@@ -1011,6 +1072,12 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                     composable(Screen.Aim.route) {
+                                        val savedProfiles by viewModel.savedProfiles.collectAsStateWithLifecycle()
+                                        val trainingHistory by viewModel.trainingHistory.collectAsStateWithLifecycle()
+                                        val calibrationHistory by viewModel.calibrationHistory.collectAsStateWithLifecycle()
+                                        val smartAimControlState by viewModel.smartAimControlState.collectAsStateWithLifecycle()
+                                        val gyroscopeState by viewModel.gyroscopeState.collectAsStateWithLifecycle()
+                                        val aimDeviceSpecs by viewModel.aimDeviceSpecs.collectAsStateWithLifecycle()
                                         DisposableEffect(Unit) {
                                             viewModel.initSmartAimEngine(applicationContext)
                                             onDispose {
@@ -1045,6 +1112,11 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                     composable(Screen.BenchmarkLab.route) {
+                                        val benchmarkLabResults by viewModel.benchmarkLabResults.collectAsStateWithLifecycle()
+                                        val labProgress by viewModel.labProgress.collectAsStateWithLifecycle()
+                                        val activeLabWorkload by viewModel.activeLabWorkload.collectAsStateWithLifecycle()
+                                        val labTelemetryTemp by viewModel.labTelemetryTemp.collectAsStateWithLifecycle()
+                                        val labTelemetryThermal by viewModel.labTelemetryThermal.collectAsStateWithLifecycle()
                                         BenchmarkLabScreen(
                                             labResults = benchmarkLabResults,
                                             isLabRunning = isLabRunning,
@@ -1062,6 +1134,9 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                     composable(Screen.Reports.route) {
+                                        val benchmarkSeconds by viewModel.benchmarkSeconds.collectAsStateWithLifecycle()
+                                        val benchmarkSessions by viewModel.benchmarkSessions.collectAsStateWithLifecycle()
+                                        val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
                                         ReportsScreen(
                                             stats = deviceStats,
                                             isBenchmarking = isBenchmarking,
@@ -1083,6 +1158,9 @@ class MainActivity : ComponentActivity() {
                                             },
                                             onStopBenchmark = { avgFps, minFps ->
                                                 viewModel.stopBenchmarkSession(applicationContext, avgFps, minFps)
+                                            },
+                                            onUpdateUserReportedFps = { sessionId, userFps ->
+                                                viewModel.updateSessionUserReportedFps(sessionId, userFps)
                                             },
                                             onNavigateToPremium = {
                                                 navController.navigate(Screen.Premium.route)
@@ -1121,6 +1199,8 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                     composable(Screen.Profile.route) {
+                                        val gameProfiles by viewModel.gameProfiles.collectAsStateWithLifecycle()
+                                        val benchmarkSessions by viewModel.benchmarkSessions.collectAsStateWithLifecycle()
                                         ProfileScreen(
                                             deviceStats = deviceStats,
                                             activeProfile = autopilotState.activeProfile,
@@ -1164,15 +1244,16 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                     composable(Screen.GameDetail.route) { backStackEntry ->
+                                        val gameProfiles by viewModel.gameProfiles.collectAsStateWithLifecycle()
+                                        val benchmarkSessions by viewModel.benchmarkSessions.collectAsStateWithLifecycle()
                                         val encodedId = backStackEntry.arguments?.getString("gameId").orEmpty()
                                         val gameId = android.net.Uri.decode(encodedId)
                                         val selectedGame = gameProfiles.firstOrNull { it.id == gameId }
-                                        val isHudRunning by GamingOverlayService.isServiceRunning.collectAsStateWithLifecycle()
                                         GameDetailScreen(
                                             game = selectedGame,
                                             recordedSessions = benchmarkSessions,
                                             noHudModeEnabled = overlayConfig.noHudModeEnabled,
-                                            isHudRunning = isHudRunning,
+                                            isHudRunning = isOverlayHudRunning,
                                             onLaunchGame = { target ->
                                                 InterstitialAdManager.showIfReadyAndContinue(
                                                     activity = this@MainActivity,
@@ -1200,6 +1281,8 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                     composable(Screen.GamePreparation.route) {
+                                        val gamePreparationState by viewModel.gamePreparationState.collectAsStateWithLifecycle()
+                                        val gameProfiles by viewModel.gameProfiles.collectAsStateWithLifecycle()
                                         val openConfirmNow = openGamePrepConfirmOnEnter
                                         LaunchedEffect(openConfirmNow) {
                                             if (openConfirmNow) {

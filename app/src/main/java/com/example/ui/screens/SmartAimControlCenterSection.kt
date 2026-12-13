@@ -198,13 +198,19 @@ fun SmartAimControlCenterSection(
             ) {
                 supportedGames.forEach { game ->
                     val isSelected = controlState.selectedGame == game
+                    val shortGameLabel = when (game) {
+                        "BGMI / PUBG Mobile" -> "BGMI / PUBG"
+                        "Free Fire MAX" -> "Free Fire"
+                        "Call of Duty: Mobile" -> "COD Mobile"
+                        else -> game
+                    }
                     FilterChip(
                         selected = isSelected,
                         onClick = {
                             onGameSelected(game)
                             onApplyPreset(game, controlState.activeMode)
                         },
-                        label = { Text(game.take(12), fontSize = 10.sp, maxLines = 1) },
+                        label = { Text(shortGameLabel, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = ZeroXAccent.copy(alpha = 0.2f),
                             selectedLabelColor = ZeroXAccentSoft
@@ -309,7 +315,7 @@ fun SmartAimControlCenterSection(
                 }
             } else {
                 Text(
-                    text = "No gyroscope on this device (thumb drag used).",
+                    text = "No gyroscope detected on this device.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextMuted
                 )
@@ -351,7 +357,7 @@ fun SmartAimControlCenterSection(
                         SpecRow("Screen DPI Tier", "${specs.screenDpi} DPI")
                         SpecRow("Gyro Sensor", specs.gyroSensorName)
                         Text(
-                            text = "Notice: Display panel refresh rate (Hz) measures screen scanning frequency, not in-game render FPS.",
+                            text = "Note: Display refresh rate (Hz) is your screen's scan rate, not in-game render FPS.",
                             style = MaterialTheme.typography.labelSmall,
                             color = TextMuted,
                             modifier = Modifier.padding(top = 2.dp)

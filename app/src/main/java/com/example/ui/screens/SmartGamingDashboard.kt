@@ -353,7 +353,7 @@ fun SmartGamingDashboard(
 
                     if (!autopilotState.isSessionActive) {
                         PrimaryGradientButton(
-                            text = "START ${autopilotState.activeProfile.autopilotTitle.uppercase()}",
+                            text = "Start ${autopilotState.activeProfile.autopilotTitle}",
                             icon = Icons.Default.PlayArrow,
                             onClick = { onStartSession(autopilotState.activeProfile) },
                             modifier = Modifier.testTag("autopilot_session_button")
@@ -372,7 +372,7 @@ fun SmartGamingDashboard(
                             Icon(Icons.Default.Stop, contentDescription = null, tint = NeonRed)
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "STOP & RESTORE",
+                                text = "End Session",
                                 color = NeonRed,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.sp

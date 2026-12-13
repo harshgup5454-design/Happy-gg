@@ -9,45 +9,45 @@ import kotlin.random.Random
 object GamingCompanionMessages {
 
     val motivationMessages: List<String> = listOf(
-        "PLAYER, YOUR NEXT LEVEL AWAITS!",
-        "Ready for another adventure?",
-        "Your squad might be waiting!",
-        "Stay sharp, play smart and enjoy every match.",
-        "New session, new memories. Play smart!",
-        "Your gaming journey continues!",
+        "Ready when you are for your next match.",
+        "Good time for a focused gaming session.",
+        "Warm up, settle in, and enjoy your match.",
+        "Stay sharp, play smart, and enjoy the match.",
+        "New session, fresh start. Have a good run.",
+        "Take a moment to check thermals and settle into your session.",
         "Take a deep breath, lock in, and have a great session.",
         "Every match is a fresh map and a fresh start.",
         "Good positioning beats rushed plays every single time.",
-        "Warm up your aim, trust your instincts, enjoy the grind.",
+        "Warm up your aim, trust your instincts, and play your pace.",
         "Great sessions start with a calm mind and steady hands.",
         "Win or learn, every round adds to your game sense.",
         "Hydrate, reset your posture, and jump in ready.",
-        "Teamwork turns tough lobbies into unforgettable games.",
+        "Teamwork turns tough lobbies into memorable games.",
         "Play at your own pace and make this session count.",
-        "Focus on clean plays and good vibes with your squad.",
+        "Focus on clean plays and good comms with your squad.",
         "Consistency builds confidence one match at a time.",
-        "Step into the arena focused, patient, and ready to adapt.",
+        "Step into the match focused, patient, and ready to adapt.",
         "A smart rotation can change the whole match.",
         "Keep your comms clear and your reactions steady.",
         "Your best highlights happen when you stay composed.",
         "Take five minutes to warm up before queuing ranked.",
         "Enjoy the challenge — sharp habits pay off over time.",
-        "Reset between matches and keep your momentum positive.",
-        "Scout the map, read the play, and enjoy the moment.",
-        "Play smart today, celebrate the small improvements.",
-        "Time to drop in with a clear head and steady focus.",
+        "Reset between matches and keep your momentum steady.",
+        "Scout the map, read the play, and stay one step ahead.",
+        "Play smart today and focus on steady improvement.",
+        "Drop in with a clear head and steady focus.",
         "Patience under pressure is an underrated gaming skill.",
-        "Protect your focus, mute the noise, and enjoy the game.",
-        "Fresh lobby, fresh energy — have fun out there!",
-        "Know when to push, know when to hold, always enjoy the run.",
-        "Show up ready, learn one new detail today, and play well."
+        "Protect your focus, tune out distractions, and enjoy the game.",
+        "Fresh lobby, fresh focus. Good luck out there.",
+        "Know when to push, know when to hold, and play smart.",
+        "Show up ready, pick up one new detail today, and play well."
     )
 
     val smartReminderTitles: List<String> = listOf(
         "Gaming Window Open",
         "Time for Your Gaming Session",
         "ZeroX Companion Reminder",
-        "Ready for Your Scheduled Session?"
+        "Scheduled Gaming Window"
     )
 
     fun buildSmartReminderTitle(indexSeed: Int = 0): String {
@@ -57,7 +57,7 @@ object GamingCompanionMessages {
 
     fun buildSmartReminderBody(hour: Int, minute: Int): String {
         val formatted = formatCompanionTime(hour, minute)
-        return "It's around your $formatted gaming time. Open ZeroX Boost whenever you're ready to gear up."
+        return "It's around your $formatted gaming time. Open ZeroX Boost when you're ready to start."
     }
 
     fun pickNextMotivationIndex(

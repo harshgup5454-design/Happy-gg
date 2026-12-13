@@ -21,6 +21,7 @@ data class OverlayConfig(
     val crosshairOpacity: Float = 0.85f,    // 0.35f .. 1.0f
     val edgeTouchGuardEnabled: Boolean = false,
     val edgeTouchGuardWidthDp: Int = 14,    // 10 .. 24
+    val edgeTouchGuardManualConfirmed: Boolean = false,
     // Live Ping & Connection Alert Pill (on-demand by default; automatic probes opt-in >= 60s)
     val livePingAlertsEnabled: Boolean = false,
     // Gate 0 Stage 7: Optional No-HUD gaming launch mode (no overlay, benchmark, or continuous polling)
@@ -48,6 +49,7 @@ object OverlayPreferences {
     private const val KEY_CROSSHAIR_OPACITY = "crosshair_opacity"
     private const val KEY_EDGE_GUARD_ENABLED = "edge_guard_enabled"
     private const val KEY_EDGE_GUARD_WIDTH = "edge_guard_width_dp"
+    private const val KEY_EDGE_GUARD_MANUAL_CONFIRMED = "edge_guard_manual_confirmed"
     private const val KEY_LIVE_PING_ALERTS = "live_ping_alerts_enabled"
     private const val KEY_NO_HUD_MODE = "no_hud_mode_enabled"
     private const val KEY_SMOOTHNESS_BRIGHTNESS_OPT_IN = "smoothness_brightness_opt_in"
@@ -76,13 +78,20 @@ object OverlayPreferences {
                 crosshairColor = prefs.getString(KEY_CROSSHAIR_COLOR, "Crimson") ?: "Crimson",
                 crosshairSizeDp = prefs.getInt(KEY_CROSSHAIR_SIZE, 22).coerceIn(14, 34),
                 crosshairOpacity = prefs.getFloat(KEY_CROSSHAIR_OPACITY, 0.85f).coerceIn(0.35f, 1.0f),
-                edgeTouchGuardEnabled = prefs.getBoolean(KEY_EDGE_GUARD_ENABLED, false),
+                edgeTouchGuardEnabled = false,
                 edgeTouchGuardWidthDp = prefs.getInt(KEY_EDGE_GUARD_WIDTH, 14).coerceIn(10, 24),
+                edgeTouchGuardManualConfirmed = false,
                 livePingAlertsEnabled = prefs.getBoolean(KEY_LIVE_PING_ALERTS, false),
                 noHudModeEnabled = prefs.getBoolean(KEY_NO_HUD_MODE, false),
                 smoothnessBrightnessOptIn = prefs.getBoolean(KEY_SMOOTHNESS_BRIGHTNESS_OPT_IN, false),
                 lowBatteryThresholdPercent = prefs.getInt(KEY_LOW_BATTERY_THRESHOLD, 30).coerceIn(10, 50)
             )
+            if (prefs.getBoolean(KEY_EDGE_GUARD_ENABLED, false) || prefs.getBoolean(KEY_EDGE_GUARD_MANUAL_CONFIRMED, false)) {
+                prefs.edit()
+                    .putBoolean(KEY_EDGE_GUARD_ENABLED, false)
+                    .putBoolean(KEY_EDGE_GUARD_MANUAL_CONFIRMED, false)
+                    .apply()
+            }
             loaded = true
         } catch (_: Exception) {}
     }
@@ -108,6 +117,7 @@ object OverlayPreferences {
                 .putFloat(KEY_CROSSHAIR_OPACITY, updated.crosshairOpacity)
                 .putBoolean(KEY_EDGE_GUARD_ENABLED, updated.edgeTouchGuardEnabled)
                 .putInt(KEY_EDGE_GUARD_WIDTH, updated.edgeTouchGuardWidthDp)
+                .putBoolean(KEY_EDGE_GUARD_MANUAL_CONFIRMED, updated.edgeTouchGuardManualConfirmed)
                 .putBoolean(KEY_LIVE_PING_ALERTS, updated.livePingAlertsEnabled)
                 .putBoolean(KEY_NO_HUD_MODE, updated.noHudModeEnabled)
                 .putBoolean(KEY_SMOOTHNESS_BRIGHTNESS_OPT_IN, updated.smoothnessBrightnessOptIn)

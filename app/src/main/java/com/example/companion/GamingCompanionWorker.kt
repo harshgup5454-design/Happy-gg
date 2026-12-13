@@ -78,7 +78,7 @@ class GamingCompanionWorker(
                                 settings.lastMotivationMessageIndex
                             )
                             pickedMotivationIdx = idx
-                            "Daily Gaming Motivation" to GamingCompanionMessages.getMotivationMessage(idx)
+                            "Daily Session Check-In" to GamingCompanionMessages.getMotivationMessage(idx)
                         }
                     }
 

@@ -65,8 +65,30 @@ class GameSpaceRepository(context: Context) {
     }
 
     suspend fun saveSessionReport(report: BenchmarkSessionReport) {
-        dao.insertSessionReport(SessionReportEntity.fromDomain(report))
-        BenchmarkRepository.addSession(report)
+        val sanitizedFps = report.userReportedFps?.let { fps ->
+            (ManualFpsValidator.validateNumber(fps) as? ManualFpsValidationResult.Valid)?.fps
+        }
+        val safeReport = if (sanitizedFps == report.userReportedFps) report else report.copy(userReportedFps = sanitizedFps)
+        dao.insertSessionReport(SessionReportEntity.fromDomain(safeReport))
+        BenchmarkRepository.addSession(safeReport)
+    }
+
+    suspend fun updateSessionUserReportedFps(sessionId: String, userReportedFps: Float?): Boolean {
+        if (sessionId.isBlank()) return false
+        val validatedFps = if (userReportedFps == null) {
+            null
+        } else {
+            when (val res = ManualFpsValidator.validateNumber(userReportedFps)) {
+                is ManualFpsValidationResult.Valid -> res.fps
+                is ManualFpsValidationResult.Invalid -> return false
+            }
+        }
+        val updatedRows = dao.updateUserReportedFps(sessionId, validatedFps)
+        if (updatedRows > 0) {
+            BenchmarkRepository.updateUserReportedFps(sessionId, validatedFps)
+            return true
+        }
+        return false
     }
 
     suspend fun clearSessions() {
@@ -81,6 +103,13 @@ class GameSpaceRepository(context: Context) {
     suspend fun clearBenchmarkLabResults() {
         dao.clearBenchmarkLabResults()
     }
+
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    internal var advisorWriteCountForTesting: Int = 0
+
+    private val advisorCacheLock = Any()
+    private var lastSyncedAdvisorSignatures: Map<String, String>? = null
 
     suspend fun getAllAdvisorRecommendations(): List<AdvisorRecommendation> {
         return dao.getAllAdvisorRecommendations().map { AdvisorRecommendation.fromEntity(it) }
@@ -103,22 +132,60 @@ class GameSpaceRepository(context: Context) {
                 }
             }
         }
+        synchronized(advisorCacheLock) { lastSyncedAdvisorSignatures = null }
+    }
+
+    private fun AdvisorRecommendation.contentSignature(): String =
+        "$id|$ruleId|$title|$measuredFact|$possibleCausesAndOutcomes|$suggestedAction|${severity.name}"
+
+    private fun AdvisorRecommendationEntity.contentSignature(): String =
+        "$id|$ruleId|$title|$measuredFact|$possibleCausesAndOutcomes|$suggestedAction|$severity"
+
+    suspend fun syncActiveAdvisorRecommendations(recs: List<AdvisorRecommendation>) {
+        if (recs.isEmpty()) return
+        val desiredByRule = recs.associate { it.ruleId to it.contentSignature() }
+        val matchesMemory = synchronized(advisorCacheLock) {
+            lastSyncedAdvisorSignatures == desiredByRule
+        }
+        if (matchesMemory) return
+
+        val existingByRule = dao.getAllAdvisorRecommendations().groupBy { it.ruleId }
+        for (rec in recs) {
+            val rows = existingByRule[rec.ruleId].orEmpty()
+            val targetSig = desiredByRule[rec.ruleId]
+            val alreadySynced = rows.size == 1 && rows[0].contentSignature() == targetSig
+            if (!alreadySynced) {
+                if (rows.any { it.id != rec.id }) {
+                    dao.deleteDuplicateRecommendationsForRule(rec.ruleId, rec.id)
+                }
+                dao.insertAdvisorRecommendation(rec.toEntity())
+                advisorWriteCountForTesting++
+            }
+        }
+        synchronized(advisorCacheLock) {
+            lastSyncedAdvisorSignatures = desiredByRule
+        }
     }
 
     suspend fun saveAdvisorRecommendation(rec: AdvisorRecommendation) {
+        synchronized(advisorCacheLock) { lastSyncedAdvisorSignatures = null }
         dao.deleteDuplicateRecommendationsForRule(rec.ruleId, rec.id)
         dao.insertAdvisorRecommendation(rec.toEntity())
+        advisorWriteCountForTesting++
     }
 
     suspend fun dismissAdvisorRecommendationByRuleId(ruleId: String) {
+        synchronized(advisorCacheLock) { lastSyncedAdvisorSignatures = null }
         dao.dismissRecommendationByRuleId(ruleId)
     }
 
     suspend fun resetDismissedAdvisorRecommendations() {
+        synchronized(advisorCacheLock) { lastSyncedAdvisorSignatures = null }
         dao.resetDismissedRecommendations()
     }
 
     suspend fun clearAdvisorRecommendations() {
+        synchronized(advisorCacheLock) { lastSyncedAdvisorSignatures = null }
         dao.clearAdvisorRecommendations()
     }
 

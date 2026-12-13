@@ -519,8 +519,8 @@ fun DashboardQuickBoostCard(
                             }
                             val conciseSubtitle = when {
                                 !quickBoostState.hasAnySupportedAction -> "Permissions needed for system toggles"
-                                isActive -> "Reversible profile overrides active"
-                                !quickBoostState.noUsefulActionReason.isNullOrBlank() -> "All selected controls already optimal"
+                                isActive -> "Temporary session settings active"
+                                !quickBoostState.noUsefulActionReason.isNullOrBlank() -> "Selected settings already active"
                                 else -> "DND, Brightness & Rotation Lock"
                             }
                             Text(
@@ -592,7 +592,7 @@ fun DashboardQuickBoostCard(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = if (!item.isSupported) "No Perm" else item.outcome.badgeLabel,
+                                        text = if (!item.isSupported) "Locked" else item.outcome.badgeLabel,
                                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
                                         color = chipTint,
                                         fontWeight = FontWeight.Bold,
@@ -1277,7 +1277,7 @@ fun DashboardInstalledGamesRow(
                             }
                         }
                         Text(
-                            text = "No games in vault",
+                            text = "No games in library",
                             style = MaterialTheme.typography.titleSmall,
                             color = TextPrimary,
                             fontWeight = FontWeight.SemiBold,

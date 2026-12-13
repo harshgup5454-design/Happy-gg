@@ -40,7 +40,7 @@ import java.util.Locale
 data class PlayerProfileInfo(
     val username: String = "ZeroX Player",
     val handle: String = "#ZX01",
-    val tagline: String = "Tactical mobile gaming profile"
+    val tagline: String = "Mobile gaming profile"
 )
 
 object ProfilePreferences {
@@ -54,9 +54,9 @@ object ProfilePreferences {
         return PlayerProfileInfo(
             username = prefs.getString(KEY_USERNAME, "ZeroX Player").orEmpty().ifBlank { "ZeroX Player" },
             handle = prefs.getString(KEY_HANDLE, "#ZX01").orEmpty().ifBlank { "#ZX01" },
-            tagline = prefs.getString(KEY_TAGLINE, "Tactical mobile gaming profile")
+            tagline = prefs.getString(KEY_TAGLINE, "Mobile gaming profile")
                 .orEmpty()
-                .ifBlank { "Tactical mobile gaming profile" }
+                .ifBlank { "Mobile gaming profile" }
         )
     }
 
@@ -64,7 +64,7 @@ object ProfilePreferences {
         val normalizedUsername = info.username.trim().ifBlank { "ZeroX Player" }
         val rawHandle = info.handle.trim().ifBlank { "#ZX01" }
         val normalizedHandle = if (rawHandle.startsWith("#")) rawHandle else "#$rawHandle"
-        val normalizedTagline = info.tagline.trim().ifBlank { "Tactical mobile gaming profile" }
+        val normalizedTagline = info.tagline.trim().ifBlank { "Mobile gaming profile" }
 
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()

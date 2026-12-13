@@ -48,9 +48,11 @@ class SmartGamingManagerTest {
     @Test
     fun testMainActivityStartupNoCrash() {
         val controller = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         val activity = controller.get()
         assertNotNull(activity)
         controller.pause().stop().destroy()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
     }
 
     @Test

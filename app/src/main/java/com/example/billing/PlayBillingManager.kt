@@ -105,7 +105,7 @@ class BillingPurchaseCoordinator(
     ) {
         if (purchases.isEmpty()) {
             MembershipManager.clearVerifiedEntitlement(
-                reasonMessage = "Free Explorer • No active Google Play Pro purchase found"
+                reasonMessage = "Free Plan • No active Google Play Pro purchase found"
             )
             updateUi { state ->
                 state.copy(
@@ -205,7 +205,7 @@ class BillingPurchaseCoordinator(
 
             firstExpired != null -> {
                 MembershipManager.clearVerifiedEntitlement(
-                    reasonMessage = "Free Explorer • Subscription expired or refunded",
+                    reasonMessage = "Free Plan • Subscription expired or refunded",
                     forceClearDevPreview = true
                 )
                 updateUi { state ->
@@ -226,7 +226,7 @@ class BillingPurchaseCoordinator(
 
             firstRejected != null -> {
                 MembershipManager.clearVerifiedEntitlement(
-                    reasonMessage = "Free Explorer • Purchase verification failed",
+                    reasonMessage = "Free Plan • Purchase verification failed",
                     forceClearDevPreview = true
                 )
                 updateUi { state ->
@@ -429,7 +429,7 @@ object GooglePlayBillingManager : BillingManager {
                 it.copy(
                     purchaseStatus = PurchaseFlowStatus.Failed(
                         BillingClient.BillingResponseCode.SERVICE_DISCONNECTED,
-                        "Google Play Billing is not connected. Tap Restore / Reconnect and try again."
+                        "Google Play Billing is not connected. Tap Restore to reconnect and try again."
                     )
                 )
             }
@@ -443,7 +443,7 @@ object GooglePlayBillingManager : BillingManager {
                 it.copy(
                     purchaseStatus = PurchaseFlowStatus.Failed(
                         BillingClient.BillingResponseCode.ITEM_UNAVAILABLE,
-                        "Product '$productId' is not configured or published in Google Play Console yet."
+                        "This plan is not available in Google Play yet."
                     )
                 )
             }
@@ -628,7 +628,7 @@ object GooglePlayBillingManager : BillingManager {
                     monthlyOffer != null || yearlyOffer != null ->
                         "Google Play catalog loaded. Verified prices ready."
                     unfetched.isNotEmpty() ->
-                        "Connected to Google Play. Waiting for Play Console SKU configuration (${unfetched.joinToString()})."
+                        "Connected to Google Play. Waiting for plan pricing (${unfetched.joinToString()})."
                     else -> state.statusBannerMessage
                 }
             )
@@ -839,9 +839,9 @@ object GooglePlayBillingManager : BillingManager {
             BillingClient.BillingResponseCode.SERVICE_DISCONNECTED ->
                 "Disconnected from Google Play Billing. Reconnecting..."
             BillingClient.BillingResponseCode.ITEM_UNAVAILABLE ->
-                "Product is not yet published for this track or country in Google Play Console."
+                "This plan is not yet available for your account or region on Google Play."
             BillingClient.BillingResponseCode.DEVELOPER_ERROR ->
-                "Billing configuration mismatch. Verify package ID, signature, and Play Console product setup."
+                "Google Play Billing could not verify the app configuration."
             else -> if (debug.isNotBlank()) {
                 "Billing failed (code ${result.responseCode}): $debug"
             } else {

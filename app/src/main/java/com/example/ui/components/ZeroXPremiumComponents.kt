@@ -160,7 +160,7 @@ fun ZeroXHomeHeroSection(
                             fontWeight = FontWeight.ExtraBold,
                             fontStyle = FontStyle.Italic
                         )
-                    ) { append(if (isSessionActive) "Live!" else "Ready!") }
+                    ) { append(if (isSessionActive) "Live" else "Ready") }
                 },
                 fontFamily = SpaceGroteskFontFamily,
                 fontSize = 24.sp,

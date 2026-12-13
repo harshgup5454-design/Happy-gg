@@ -19,5 +19,5 @@
     <string name="profile_stat_sessions">Sessions</string>
     <string name="profile_stat_tier">Tier</string>
     <string name="gaming_companion_title">Gaming Companion</string>
-    <string name="gaming_companion_subtitle">Smart reminders &amp; daily motivation (local, battery-safe)</string>
+    <string name="gaming_companion_subtitle">Local session reminders and check-ins</string>
 </resources>

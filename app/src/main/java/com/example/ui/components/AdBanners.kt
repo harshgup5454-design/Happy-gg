@@ -61,6 +61,21 @@ internal fun <T> resolveLoadedNativeAdForState(
     return incomingAd
 }
 
+internal fun destroyBannerAdViewOnce(
+    view: AdView?,
+    destroyedViews: MutableSet<AdView>,
+    onCleared: (AdView) -> Unit = {},
+    destroyAction: (AdView) -> Unit = { it.destroy() }
+): Boolean {
+    if (view == null) return false
+    if (!destroyedViews.add(view)) return false
+    onCleared(view)
+    try {
+        destroyAction(view)
+    } catch (_: Throwable) {}
+    return true
+}
+
 /**
  * Anchored adaptive Google AdMob banner slot.
  * Computes adaptive width directly from measured BoxWithConstraints container bounds so AdView
@@ -101,6 +116,25 @@ fun AdMobAdaptiveBannerSlot(
     }
     var reloadKey by remember { mutableIntStateOf(0) }
     var activeAdView by remember(adUnitId, reloadKey) { mutableStateOf<AdView?>(null) }
+    val destroyedBannerViews = remember {
+        java.util.Collections.synchronizedSet(
+            java.util.Collections.newSetFromMap(java.util.IdentityHashMap<AdView, Boolean>())
+        )
+    }
+
+    fun destroyBannerOnce(view: AdView?) {
+        destroyBannerAdViewOnce(
+            view = view,
+            destroyedViews = destroyedBannerViews,
+            onCleared = { cleared -> if (activeAdView === cleared) activeAdView = null }
+        )
+    }
+
+    DisposableEffect(adUnitId, reloadKey) {
+        onDispose {
+            destroyBannerOnce(activeAdView)
+        }
+    }
 
     DisposableEffect(lifecycleOwner, activeAdView) {
         val adView = activeAdView
@@ -109,6 +143,7 @@ fun AdMobAdaptiveBannerSlot(
                 when (event) {
                     Lifecycle.Event.ON_RESUME -> try { adView.resume() } catch (_: Throwable) {}
                     Lifecycle.Event.ON_PAUSE -> try { adView.pause() } catch (_: Throwable) {}
+                    Lifecycle.Event.ON_DESTROY -> destroyBannerOnce(adView)
                     else -> {}
                 }
             }
@@ -257,10 +292,7 @@ fun AdMobAdaptiveBannerSlot(
                         },
                         onRelease = { view ->
                             if (view is AdView) {
-                                if (activeAdView === view) activeAdView = null
-                                try {
-                                    view.destroy()
-                                } catch (_: Throwable) {}
+                                destroyBannerOnce(view)
                             }
                         },
                         modifier = Modifier

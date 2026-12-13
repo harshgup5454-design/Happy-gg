@@ -125,7 +125,7 @@ fun PremiumScreen(
                     }
 
                     Text(
-                        text = "Optional Pro upgrade via Google Play. Diagnostics, Autopilot, Network & Benchmark stay Free.",
+                        text = "Optional upgrade via Google Play. Diagnostics, Autopilot, Network, and Benchmarks remain free.",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
@@ -332,7 +332,7 @@ fun PremiumScreen(
                                     context.startActivity(billingManager.buildManageSubscriptionIntent(context))
                                     manageActionError = null
                                 } catch (_: Exception) {
-                                    manageActionError = "Google Play Store app not available to open subscriptions page."
+                                    manageActionError = "Google Play Store is not available on this device."
                                 }
                             },
                             modifier = Modifier
@@ -423,10 +423,10 @@ fun PremiumScreen(
 
                     AnimatedVisibility(visible = showBillingTerms) {
                         Text(
-                            text = "• Billing & Auto-Renewal: Subscriptions are billed exclusively through your Google Play account and renew automatically unless cancelled at least 24 hours before the end of the current period.\n" +
-                                "• Easy Cancellation: Tap 'Manage' above or open Google Play → Payments & subscriptions anytime. Cancelled plans stay active until the paid period ends.\n" +
-                                "• Pending Payments & Refunds: Pending payments unlock Pro only after Google Play confirms payment. Refunded, voided, or expired subscriptions revoke Pro access automatically.\n" +
-                                "• Essential Tools Always Free: Hardware telemetry, Network diagnostics, Benchmark Lab, Aim Lab, Game Space, and Gaming Autopilot remain 100% Free.",
+                            text = "• Billing & Auto-Renewal: Subscriptions are billed through your Google Play account and renew automatically unless cancelled at least 24 hours before the end of the current period.\n" +
+                                "• Cancellation: Tap 'Manage' above or open Google Play → Payments & subscriptions anytime. Cancelled plans remain active until the end of the billing period.\n" +
+                                "• Pending Payments & Refunds: Pending payments activate Pro after Google Play confirms payment. Refunded, voided, or expired subscriptions end Pro access automatically.\n" +
+                                "• Core Tools Stay Free: Device diagnostics, Network tools, Benchmark Lab, Aim Lab, Game Space, and Autopilot remain free.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )

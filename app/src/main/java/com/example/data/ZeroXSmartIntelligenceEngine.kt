@@ -128,7 +128,8 @@ data class DeviceHealthReport(
     val recommendations: List<SmartDeviceRecommendation>,
     val protectionStatus: GamingProtectionStatus,
     val scoreDisclaimer: String = "Deterministic score from available sensors and historical estimates (thermals, power, RAM, storage, connectivity). A high score never guarantees higher in-game FPS.",
-    val evaluatedAtMs: Long = System.currentTimeMillis()
+    val evaluatedAtMs: Long = System.currentTimeMillis(),
+    val evaluatedAdvisorRules: List<AdvisorRecommendation> = emptyList()
 )
 
 /**
@@ -152,6 +153,12 @@ object ZeroXSmartIntelligenceEngine {
     private val batteryHistory = mutableListOf<BatterySample>()
     @Volatile
     private var historyLoadedFromPrefs = false
+    @Volatile
+    private var lastPersistedSerialized: String? = null
+
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    internal var batteryPrefsWriteCountForTesting: Int = 0
 
     fun collectAndEvaluate(
         context: Context,
@@ -159,25 +166,32 @@ object ZeroXSmartIntelligenceEngine {
         sessionSeconds: Int = 0,
         longSessionThresholdMinutes: Int = 45,
         nowMs: Long = System.currentTimeMillis(),
-        statsOverride: DeviceStats? = null
+        statsOverride: DeviceStats? = null,
+        precomputedProtection: GamingProtectionStatus? = null,
+        reuseExistingNetworkStats: Boolean = false,
+        precomputedAdvisorRules: List<AdvisorRecommendation>? = null
     ): DeviceHealthReport {
         val stats = statsOverride ?: DeviceMonitor.getDeviceStatsCached(context, maxAgeMs = 1500L)
-        val liveNet = NetworkMonitor.getNetworkStats(context)
-        val mergedNet = if (existingNetworkStats != null && existingNetworkStats.pingMs >= 0 && liveNet.isConnected) {
-            liveNet.copy(
-                pingMs = existingNetworkStats.pingMs,
-                secondaryPingMs = existingNetworkStats.secondaryPingMs,
-                minPingMs = existingNetworkStats.minPingMs,
-                maxPingMs = existingNetworkStats.maxPingMs,
-                jitterMs = existingNetworkStats.jitterMs,
-                dnsResolutionMs = existingNetworkStats.dnsResolutionMs,
-                packetLossPercent = existingNetworkStats.packetLossPercent,
-                timeoutCount = existingNetworkStats.timeoutCount,
-                connectionSuccessRate = existingNetworkStats.connectionSuccessRate,
-                stabilityRating = existingNetworkStats.stabilityRating
-            )
+        val mergedNet = if (reuseExistingNetworkStats && existingNetworkStats != null) {
+            existingNetworkStats
         } else {
-            liveNet
+            val liveNet = NetworkMonitor.getNetworkStats(context)
+            if (existingNetworkStats != null && existingNetworkStats.pingMs >= 0 && liveNet.isConnected) {
+                liveNet.copy(
+                    pingMs = existingNetworkStats.pingMs,
+                    secondaryPingMs = existingNetworkStats.secondaryPingMs,
+                    minPingMs = existingNetworkStats.minPingMs,
+                    maxPingMs = existingNetworkStats.maxPingMs,
+                    jitterMs = existingNetworkStats.jitterMs,
+                    dnsResolutionMs = existingNetworkStats.dnsResolutionMs,
+                    packetLossPercent = existingNetworkStats.packetLossPercent,
+                    timeoutCount = existingNetworkStats.timeoutCount,
+                    connectionSuccessRate = existingNetworkStats.connectionSuccessRate,
+                    stabilityRating = existingNetworkStats.stabilityRating
+                )
+            } else {
+                liveNet
+            }
         }
         val currentMa = readBatteryCurrentMaSafely(context)
         recordBatterySample(
@@ -192,7 +206,9 @@ object ZeroXSmartIntelligenceEngine {
             batterySamples = getRecordedBatterySamples(context),
             sessionSeconds = sessionSeconds,
             longSessionThresholdMinutes = longSessionThresholdMinutes,
-            evaluatedAtMs = nowMs
+            evaluatedAtMs = nowMs,
+            precomputedProtection = precomputedProtection,
+            precomputedAdvisorRules = precomputedAdvisorRules
         )
     }
 
@@ -248,6 +264,8 @@ object ZeroXSmartIntelligenceEngine {
         synchronized(historyLock) {
             batteryHistory.clear()
             historyLoadedFromPrefs = false
+            lastPersistedSerialized = null
+            batteryPrefsWriteCountForTesting = 0
             if (context != null) {
                 try {
                     context.applicationContext
@@ -402,10 +420,12 @@ object ZeroXSmartIntelligenceEngine {
         sessionSeconds: Int = 0,
         longSessionThresholdMinutes: Int = 45,
         minDrainWindowMs: Long = DEFAULT_MIN_DRAIN_WINDOW_MS,
-        evaluatedAtMs: Long = System.currentTimeMillis()
+        evaluatedAtMs: Long = System.currentTimeMillis(),
+        precomputedProtection: GamingProtectionStatus? = null,
+        precomputedAdvisorRules: List<AdvisorRecommendation>? = null
     ): DeviceHealthReport {
         val missingSensors = mutableListOf<String>()
-        val protectionStatus = GamingProtectionEngine.evaluate(
+        val protectionStatus = precomputedProtection ?: GamingProtectionEngine.evaluate(
             stats = stats,
             sessionSeconds = sessionSeconds,
             longSessionThresholdMinutes = longSessionThresholdMinutes
@@ -860,12 +880,19 @@ object ZeroXSmartIntelligenceEngine {
             DeviceConditionTier.CONSTRAINED -> "Constrained Conditions ($totalScore/100)"
         }
 
-        // Delegate to PerformanceAdvisorEngine rules & enrich with drain / missing-sensor guidance
+        // Evaluate PerformanceAdvisorEngine once per cycle (fpsAvailable=false superset) and reuse
+        val evaluatedAdvisorRules = precomputedAdvisorRules ?: PerformanceAdvisorEngine.evaluateAllRules(
+            stats = stats,
+            netStats = netStats,
+            fpsAvailable = false,
+            dismissedRuleIds = emptySet()
+        )
         val recommendations = buildActionableRecommendations(
             stats = stats,
             netStats = netStats,
             drainEstimate = drainEstimate,
-            missingSensors = missingSensors
+            missingSensors = missingSensors,
+            advisorRules = evaluatedAdvisorRules.filter { it.ruleId != PerformanceAdvisorEngine.RULE_FPS_UNAVAILABLE_SANDBOX }
         )
 
         return DeviceHealthReport(
@@ -881,7 +908,8 @@ object ZeroXSmartIntelligenceEngine {
             missingSensors = missingSensors.distinct(),
             recommendations = recommendations,
             protectionStatus = protectionStatus,
-            evaluatedAtMs = evaluatedAtMs
+            evaluatedAtMs = evaluatedAtMs,
+            evaluatedAdvisorRules = evaluatedAdvisorRules
         )
     }
 
@@ -889,17 +917,11 @@ object ZeroXSmartIntelligenceEngine {
         stats: DeviceStats,
         netStats: NetworkStats,
         drainEstimate: BatteryDrainEstimate,
-        missingSensors: List<String>
+        missingSensors: List<String>,
+        advisorRules: List<AdvisorRecommendation>
     ): List<SmartDeviceRecommendation> {
         val list = mutableListOf<SmartDeviceRecommendation>()
 
-        // Reuse PerformanceAdvisorEngine rules (skipping sandbox FPS reminder so we focus on device condition)
-        val advisorRules = PerformanceAdvisorEngine.evaluateAllRules(
-            stats = stats,
-            netStats = netStats,
-            fpsAvailable = true,
-            dismissedRuleIds = emptySet()
-        )
         for (rule in advisorRules) {
             val priority = when (rule.severity) {
                 RuleSeverity.CRITICAL -> IntelligencePriority.CRITICAL
@@ -1035,6 +1057,9 @@ object ZeroXSmartIntelligenceEngine {
             val serialized = batteryHistory.takeLast(MAX_HISTORY_SAMPLES).joinToString(";") { s ->
                 "${s.timestampMs},${s.levelPercent},${if (s.isCharging) "1" else "0"},${s.batteryTempC}"
             }
+            if (serialized == lastPersistedSerialized) return
+            lastPersistedSerialized = serialized
+            batteryPrefsWriteCountForTesting++
             context.applicationContext
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()

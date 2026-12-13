@@ -7,14 +7,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 enum class MembershipTier(val title: String) {
-    FREE("Free Explorer"),
-    PREMIUM("ZeroX Boost PRO")
+    FREE("Free Plan"),
+    PREMIUM("ZeroX Pro")
 }
 
 data class EntitlementState(
     val tier: MembershipTier = MembershipTier.FREE,
     val isPremium: Boolean = false,
-    val billingStatusMessage: String = "Free Explorer • Google Play Billing Ready",
+    val billingStatusMessage: String = "Free Plan • Google Play Billing Ready",
     val activeProductId: String? = null,
     val activeOrderId: String? = null,
     val tokenFingerprint: String? = null,
@@ -98,7 +98,7 @@ object MembershipManager {
     }
 
     fun clearVerifiedEntitlement(
-        reasonMessage: String = "Free Explorer • Google Play Billing Ready",
+        reasonMessage: String = "Free Plan • Google Play Billing Ready",
         forceClearDevPreview: Boolean = false
     ) {
         _entitlement.update { current ->
@@ -143,7 +143,7 @@ object MembershipManager {
                 billingStatusMessage = if (isPrem) {
                     "Debug UI Preview Only (Not a Play Purchase)"
                 } else {
-                    "Free Explorer • Google Play Billing Ready"
+                    "Free Plan • Google Play Billing Ready"
                 },
                 activeProductId = if (isPrem) "debug_ui_preview" else null,
                 verificationSource = if (isPrem) "Debug Preview Only" else "None",

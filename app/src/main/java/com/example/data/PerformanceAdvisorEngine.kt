@@ -106,6 +106,10 @@ object PerformanceAdvisorEngine {
     const val RULE_FPS_UNAVAILABLE_SANDBOX = "RULE_FPS_UNAVAILABLE_SANDBOX"
     const val RULE_LOW_BATTERY_GAMING = "RULE_LOW_BATTERY_GAMING"
 
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    internal var evaluateAllRulesCountForTesting: Int = 0
+
     /**
      * Deterministic, rule-based performance evaluator.
      * Strictly offline, non-AI, transparent, and non-intrusive.
@@ -116,6 +120,7 @@ object PerformanceAdvisorEngine {
         fpsAvailable: Boolean = false,
         dismissedRuleIds: Set<String> = emptySet()
     ): List<AdvisorRecommendation> {
+        evaluateAllRulesCountForTesting++
         val list = mutableListOf<AdvisorRecommendation>()
 
         // 1. RULE: OS Thermal Throttling
@@ -438,7 +443,7 @@ object PerformanceAdvisorEngine {
             else -> GameSpecificGuide(
                 gameTitle = gameTitle,
                 recommendedGraphics = "Balanced / Smooth Preset",
-                targetFpsSetting = "60 FPS or Max In-Game Unlocked Setting",
+                targetFpsSetting = "60 FPS or max supported in-game frame rate",
                 shadowSetting = "Low / Off",
                 antiAliasingSetting = "Off / FXAA",
                 thermalStrategy = "Lowering shader complexity in game menus is the most effective method to sustain stable frame rates.",

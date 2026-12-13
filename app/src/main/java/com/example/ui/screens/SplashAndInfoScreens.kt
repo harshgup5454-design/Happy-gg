@@ -399,14 +399,14 @@ fun AboutGameBoostScreen(
                         icon = Icons.Default.VerifiedUser,
                         tint = NeonGreen,
                         title = "Honest Telemetry",
-                        body = "Never fabricates FPS, server ping, or boost metrics. Restricted OS metrics are marked Unavailable."
+                        body = "ZeroX Boost never fakes FPS, ping, or speed metrics. Restricted system metrics are shown as Unavailable."
                     )
                     HorizontalDivider(color = SurfaceTitaniumBorder)
                     AboutPrincipleItem(
                         icon = Icons.Default.Security,
                         tint = ZeroXAccentSoft,
                         title = "Anti-Cheat Safe",
-                        body = "Zero library injection or game file patching. Sensitivity guides give clear reference values."
+                        body = "No game file edits or code injection. Sensitivity tools provide clear manual reference values."
                     )
                     HorizontalDivider(color = SurfaceTitaniumBorder)
                     AboutPrincipleItem(
@@ -517,20 +517,20 @@ fun HelpFaqScreen(
             FaqEntry(
                 id = "ping",
                 category = "Network",
-                question = "How does Gateway Ping differ from in-game server ping?",
-                answer = "Network Intelligence measures real TCP socket round-trip time (8.8.8.8:53), DNS resolution latency, and RFC 3393 jitter between your device and public internet infrastructure. Actual in-game ping depends on the distance to your specific match server."
+                question = "How does Ping Test differ from in-game server ping?",
+                answer = "Network checks measure real TCP round-trip time (8.8.8.8:53), DNS lookup speed, and jitter between your device and public internet servers. Actual in-game ping depends on the distance to your specific match server."
             ),
             FaqEntry(
                 id = "autopilot",
                 category = "Autopilot",
                 question = "What settings can Autopilot safely change and restore?",
-                answer = "When authorized via Modify System Settings and Do Not Disturb Access, Autopilot adjusts Screen Brightness, Screen Timeout, Auto-Rotate lock, and DND interruption filter—and saves your original system baseline in local storage so settings revert when your session ends."
+                answer = "When authorized via Modify System Settings and Do Not Disturb Access, Autopilot adjusts Screen Brightness, Screen Timeout, Auto-Rotate lock, and Do Not Disturb—and saves your original settings locally so they are restored when your session ends."
             ),
             FaqEntry(
                 id = "pro",
                 category = "Billing",
-                question = "Do I need ZeroX Boost Pro to use diagnostics or the sidebar?",
-                answer = "No. Core hardware telemetry, Game Space, Network Intelligence, Benchmark Lab, Aim Lab, ZeroX Autopilot, and the Floating Sidebar are 100% free. Optional ZeroX Boost Pro removes idle ads, unlocks Purple/Green/OLED sidebar accents, adds Pro profile presets, and expands report history/export."
+                question = "Do I need ZeroX Pro to use diagnostics or the sidebar?",
+                answer = "No. Diagnostics, Game Space, Network tools, Benchmark Lab, Aim Lab, Autopilot, and the Floating Sidebar are free. ZeroX Pro removes sponsored cards (keeping lightweight banners), adds extra sidebar themes and Pro presets, and expands session history and export."
             )
         )
     }

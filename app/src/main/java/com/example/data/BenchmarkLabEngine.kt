@@ -191,7 +191,7 @@ object BenchmarkLabEngine {
             peakBatteryTempC = peakTemp,
             startThermalStatus = initialStats.powerManagerThermalStatus,
             peakThermalStatus = thermalStatus,
-            detailsSummary = "Completed ${operationsCount} arithmetic operations successfully at ${String.format(java.util.Locale.US, "%.1f", opsPerSec / 1000.0)}k ops/sec. Thermal status remained stable.",
+            detailsSummary = "Completed ${operationsCount} arithmetic operations at ${String.format(java.util.Locale.US, "%.1f", opsPerSec / 1000.0)}k ops/sec. Thermal status remained stable.",
             wasAbortedDueToThermal = false
         )
     }

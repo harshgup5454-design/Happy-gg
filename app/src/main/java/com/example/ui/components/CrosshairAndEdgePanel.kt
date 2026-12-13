@@ -222,7 +222,7 @@ fun CrosshairAndEdgePanel(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Touch-passthrough HUD reticle",
+                            text = "On-screen aim reticle (touch-through)",
                             color = TextMuted,
                             fontSize = 8.5.sp,
                             maxLines = 1,
@@ -445,7 +445,13 @@ fun CrosshairAndEdgePanel(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
                     .clickable {
-                        onUpdateConfig { it.copy(edgeTouchGuardEnabled = !it.edgeTouchGuardEnabled) }
+                        onUpdateConfig {
+                            val next = !it.edgeTouchGuardEnabled
+                            it.copy(
+                                edgeTouchGuardEnabled = next,
+                                edgeTouchGuardManualConfirmed = next
+                            )
+                        }
                     }
                     .testTag("edge_guard_toggle_row")
             ) {
@@ -470,14 +476,14 @@ fun CrosshairAndEdgePanel(
                         )
                         Column {
                             Text(
-                                text = "Edge-Touch Blocker",
+                                text = "Edge Guard (Manual)",
                                 color = TextPrimary,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1
                             )
                             Text(
-                                text = "Blocks accidental ${config.edgeTouchGuardWidthDp}dp outer edge taps",
+                                text = "Blocks ${config.edgeTouchGuardWidthDp}dp outer-edge touches during active sessions. Does not detect which app is active.",
                                 color = TextMuted,
                                 fontSize = 8.5.sp,
                                 maxLines = 2,
@@ -489,7 +495,12 @@ fun CrosshairAndEdgePanel(
                     Switch(
                         checked = config.edgeTouchGuardEnabled,
                         onCheckedChange = { enabled ->
-                            onUpdateConfig { it.copy(edgeTouchGuardEnabled = enabled) }
+                            onUpdateConfig {
+                                it.copy(
+                                    edgeTouchGuardEnabled = enabled,
+                                    edgeTouchGuardManualConfirmed = enabled
+                                )
+                            }
                         },
                         modifier = Modifier.testTag("edge_guard_enable_switch"),
                         colors = SwitchDefaults.colors(
@@ -498,6 +509,23 @@ fun CrosshairAndEdgePanel(
                             uncheckedThumbColor = TextMuted,
                             uncheckedTrackColor = SurfaceTitaniumVariant
                         )
+                    )
+                }
+            }
+
+            if (config.edgeTouchGuardEnabled) {
+                Surface(
+                    color = accentColor.copy(alpha = 0.08f),
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.25f)),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp)
+                ) {
+                    Text(
+                        text = "Note: Manual mode does not check which app is in the foreground. Turn off anytime from the notification or sidebar.",
+                        color = TextSecondary,
+                        fontSize = 8.sp,
+                        lineHeight = 11.sp,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                     )
                 }
             }
@@ -532,9 +560,32 @@ fun CrosshairAndEdgePanel(
                 }
             }
 
+            if (config.crosshairEnabled || config.edgeTouchGuardEnabled) {
+                OutlinedButton(
+                    onClick = {
+                        onUpdateConfig {
+                            it.copy(edgeTouchGuardEnabled = false, crosshairEnabled = false)
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("crosshair_edge_quick_disable_button"),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, ZeroXAccentBright.copy(alpha = 0.7f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = ZeroXAccentBright)
+                ) {
+                    Text(
+                        text = "Turn Off Edge Guard & Crosshair",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
             if (!isSystemOverlay && !hasOverlayPermission) {
                 Text(
-                    text = "Display Over Other Apps permission is needed to render crosshair and edge guard over external games.",
+                    text = "Allow Display Over Other Apps permission to show the crosshair and Edge Guard over games.",
                     color = NeonOrange,
                     fontSize = 8.5.sp,
                     lineHeight = 11.5.sp,
@@ -542,10 +593,28 @@ fun CrosshairAndEdgePanel(
                 )
             } else {
                 Text(
-                    text = "Crosshair is touch-passthrough. Edge Blocker keeps the sidebar handle accessible.",
+                    text = "Active only during a gaming session outside ZeroX Boost. Turn off anytime from the sidebar or notification.",
                     color = TextMuted,
                     fontSize = 8.5.sp,
-                    lineHeight = 11.5.sp
+                    lineHeight = 11.5.sp,
+                    modifier = Modifier.testTag("edge_guard_scope_note")
+                )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = SurfaceTitaniumVariant.copy(alpha = 0.85f),
+                border = BorderStroke(1.dp, SurfaceTitaniumBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("crosshair_fair_play_notice")
+            ) {
+                Text(
+                    text = "Fair-play notice: The crosshair is a visual overlay only and does not interact with game inputs. ZeroX Boost is not affiliated with any game publisher—follow each game's rules.",
+                    color = TextSecondary,
+                    fontSize = 8.5.sp,
+                    lineHeight = 11.5.sp,
+                    modifier = Modifier.padding(8.dp)
                 )
             }
         }

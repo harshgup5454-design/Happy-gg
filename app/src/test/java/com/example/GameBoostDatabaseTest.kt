@@ -243,9 +243,9 @@ class GameBoostDatabaseTest {
         )
         v1Db.close()
 
-        // 2. Open via Room migrating 1 -> 2 -> 3 -> 4 -> 5 -> 6
+        // 2. Open via Room migrating 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7
         val upgradedDb = Room.databaseBuilder(context, GameBoostDatabase::class.java, "test_migration.db")
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
             .allowMainThreadQueries()
             .build()
 
@@ -405,5 +405,124 @@ class GameBoostDatabaseTest {
         assertEquals(35.2f, decoded[0].batteryTempC, 0.01f)
         assertEquals("Light", decoded[1].thermalStatus)
         assertEquals(120f, decoded[1].refreshRateHz, 0.01f)
+    }
+
+    @Test
+    fun testMigration6To7PreservesSessionsAndAddsUserReportedFps() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbFile = context.getDatabasePath("test_mig_6_7_direct.db")
+        dbFile.delete()
+
+        val helper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory()
+            .create(
+                androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                    .name("test_mig_6_7_direct.db")
+                    .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(6) {
+                        override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                            db.execSQL(
+                                """
+                                CREATE TABLE IF NOT EXISTS `session_reports` (
+                                    `id` TEXT NOT NULL,
+                                    `sessionLabel` TEXT NOT NULL,
+                                    `gameTitle` TEXT NOT NULL,
+                                    `graphicsSettings` TEXT NOT NULL,
+                                    `durationSeconds` INTEGER NOT NULL,
+                                    `startTempC` REAL NOT NULL,
+                                    `peakTempC` REAL NOT NULL,
+                                    `startBatteryLevel` INTEGER NOT NULL,
+                                    `endBatteryLevel` INTEGER NOT NULL,
+                                    `startThermalStatus` TEXT NOT NULL,
+                                    `peakThermalStatus` TEXT NOT NULL,
+                                    `avgAvailRamGb` REAL NOT NULL,
+                                    `minAvailRamGb` REAL NOT NULL,
+                                    `avgPingMs` INTEGER NOT NULL,
+                                    `avgJitterMs` INTEGER NOT NULL,
+                                    `displayRefreshRateHz` REAL NOT NULL,
+                                    `fpsMeasurementSource` TEXT NOT NULL,
+                                    `measuredAvgFps` REAL,
+                                    `measuredMinFps` REAL,
+                                    `measuredFrameTimeMs` REAL,
+                                    `throttlingObserved` INTEGER NOT NULL,
+                                    `testNotes` TEXT NOT NULL,
+                                    `conclusion` TEXT NOT NULL,
+                                    `timestamp` INTEGER NOT NULL,
+                                    `packageName` TEXT NOT NULL,
+                                    `startTimeMs` INTEGER NOT NULL,
+                                    `endTimeMs` INTEGER NOT NULL,
+                                    `autopilotMode` TEXT NOT NULL,
+                                    `snapshotsJson` TEXT NOT NULL,
+                                    PRIMARY KEY(`id`)
+                                )
+                                """.trimIndent()
+                            )
+                        }
+
+                        override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+                    })
+                    .build()
+            )
+
+        val v6Db = helper.writableDatabase
+        v6Db.execSQL(
+            """
+            INSERT INTO session_reports VALUES (
+                'sess_v6_01', 'Test Run v6', 'Free Fire', 'Smooth', 300, 32.0, 36.5, 90, 82, 'Normal', 'Light', 3.5, 3.0, 24, 3, 90.0, 'None', NULL, NULL, NULL, 0, 'Notes', 'Stable', 1700000000000, 'com.dts.freefireth', 1700000000000, 1700000003000, 'Manual', ''
+            )
+            """.trimIndent()
+        )
+
+        MIGRATION_6_7.migrate(v6Db)
+
+        val cursor = v6Db.query("SELECT id, sessionLabel, userReportedFps FROM session_reports WHERE id = 'sess_v6_01'")
+        assertTrue(cursor.moveToFirst())
+        assertEquals("sess_v6_01", cursor.getString(0))
+        assertEquals("Test Run v6", cursor.getString(1))
+        assertTrue(cursor.isNull(2))
+        cursor.close()
+        v6Db.close()
+        dbFile.delete()
+    }
+
+    @Test
+    fun testSessionReportWithManualUserReportedFpsCrud() = runBlocking {
+        val reportWithFps = BenchmarkSessionReport(
+            id = "sess_fps_1",
+            sessionLabel = "Turbo Run",
+            gameTitle = "Free Fire",
+            packageName = "com.dts.freefireth",
+            graphicsSettings = "Ultra",
+            durationSeconds = 600,
+            startTempC = 33.0f,
+            peakTempC = 38.0f,
+            startBatteryLevel = 95,
+            endBatteryLevel = 80,
+            startThermalStatus = "Normal",
+            peakThermalStatus = "Moderate",
+            avgAvailRamGb = 3.2f,
+            minAvailRamGb = 2.8f,
+            avgPingMs = 22,
+            avgJitterMs = 4,
+            displayRefreshRateHz = 120f,
+            fpsMeasurementSource = "OEM Game Turbo",
+            measuredAvgFps = null,
+            measuredMinFps = null,
+            measuredFrameTimeMs = null,
+            userReportedFps = 58.5f,
+            throttlingObserved = false,
+            testNotes = "Game Turbo 60Hz lock",
+            conclusion = "Stable high FPS",
+            snapshots = emptyList()
+        )
+
+        val entity = SessionReportEntity.fromDomain(reportWithFps)
+        gameSpaceDao.insertSessionReport(entity)
+
+        val loaded = gameSpaceDao.getAllSessionReports()
+        assertEquals(1, loaded.size)
+        assertNotNull(loaded[0].userReportedFps)
+        assertEquals(58.5f, loaded[0].userReportedFps!!, 0.01f)
+
+        val loadedDomain = loaded[0].toDomain()
+        assertEquals(58.5f, loadedDomain.userReportedFps!!, 0.01f)
     }
 }

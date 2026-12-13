@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
@@ -34,9 +35,12 @@ import com.example.data.DeviceStats
 import com.example.data.GamingProtectionStatus
 import com.example.data.MembershipManager
 import com.example.data.SessionAnalyticsAggregator
+import com.example.export.ReportCardExportResult
+import com.example.export.ReportCardExporter
 import com.example.ui.components.*
 import com.example.ui.theme.*
 import java.util.Locale
+import kotlinx.coroutines.launch
 
 @Composable
 fun ReportsScreen(
@@ -51,7 +55,14 @@ fun ReportsScreen(
     adManager: AdManager = GoogleAdMobManager,
     onStartBenchmark: (String, String, String, String, String) -> Unit,
     onStopBenchmark: (Float?, Float?) -> Unit,
-    onNavigateToPremium: () -> Unit = {}
+    onUpdateUserReportedFps: (String, Float?) -> Unit = { _, _ -> },
+    onNavigateToPremium: () -> Unit = {},
+    reportCardShareAction: suspend (Context, BenchmarkSessionReport, DeviceStats) -> ReportCardExportResult = { ctx, report, deviceStats ->
+        ReportCardExporter.exportReportCard(ctx, report, deviceStats)
+    },
+    onLaunchShareIntent: (Context, Intent) -> Unit = { ctx, intent ->
+        ctx.startActivity(intent)
+    }
 ) {
     var sessionLabel by remember { mutableStateOf("") }
     var selectedGame by remember { mutableStateOf("BGMI / PUBG Mobile") }
@@ -77,6 +88,20 @@ fun ReportsScreen(
     val sessionSummary = remember(benchmarkSessions) {
         SessionAnalyticsAggregator.summarize(benchmarkSessions)
     }
+    var selectedPrimaryId by remember(visibleSessions) {
+        mutableStateOf(visibleSessions.firstOrNull()?.id)
+    }
+    var selectedBaselineId by remember(visibleSessions) {
+        mutableStateOf<String?>(null)
+    }
+    val resolvedSelection = remember(visibleSessions, selectedPrimaryId, selectedBaselineId) {
+        resolveSessionSelection(visibleSessions, selectedPrimaryId, selectedBaselineId)
+    }
+    var editingFpsSessionId by remember { mutableStateOf<String?>(null) }
+    var editingFpsStartInRemove by remember { mutableStateOf(false) }
+    val shareScope = rememberCoroutineScope()
+    var sharingReportId by remember { mutableStateOf<String?>(null) }
+    var shareErrorById by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
 
     val nativeAdVisibility = AdVisibilityContext(
         location = AdScreenLocation.REPORTS_NATIVE_SPONSORED,
@@ -346,12 +371,36 @@ fun ReportsScreen(
                 SessionAnalyticsOverviewCard(summary = sessionSummary)
             }
 
-            // Temperature Curve & 2-Session Comparison (up to 10 Free / 50 Pro)
+            // Performance Intelligence Dashboard (Engine-driven, compatible-session aware)
+            item {
+                PerformanceIntelligenceDashboardCard(
+                    sessions = visibleSessions,
+                    primarySession = resolvedSelection.primary,
+                    baselineSession = resolvedSelection.baseline,
+                    candidates = resolvedSelection.candidates,
+                    deviceStats = stats,
+                    onEditUserReportedFps = { session ->
+                        editingFpsSessionId = session.id
+                        editingFpsStartInRemove = false
+                    }
+                )
+            }
+
+            // Temperature Curve & Compatible 2-Session Comparison (up to 10 Free / 50 Pro)
             if (visibleSessions.isNotEmpty()) {
                 item {
                     SessionComparisonAndChartCard(
                         sessions = visibleSessions,
-                        maxSessionsCount = maxHistoryCount
+                        maxSessionsCount = maxHistoryCount,
+                        selectedPrimaryId = resolvedSelection.primary?.id,
+                        selectedBaselineId = resolvedSelection.baseline?.id,
+                        onSelectPrimaryId = { newId ->
+                            selectedPrimaryId = newId
+                            selectedBaselineId = null
+                        },
+                        onSelectBaselineId = { newBaselineId ->
+                            selectedBaselineId = newBaselineId
+                        }
                     )
                 }
             }
@@ -443,7 +492,7 @@ fun ReportsScreen(
                         }
                     } else {
                         Text(
-                            text = "Free: 10 runs · Pro: 50 runs + clipboard export",
+                            text = "Free: 10 sessions · Pro: 50 sessions + report export",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
@@ -490,8 +539,46 @@ fun ReportsScreen(
                     )
                 }
             } else {
-                items(visibleSessions) { report ->
-                    BenchmarkReportCard(report = report)
+                items(visibleSessions, key = { it.id }) { report ->
+                    BenchmarkReportCard(
+                        report = report,
+                        isSharingReportCard = sharingReportId == report.id,
+                        shareErrorMessage = shareErrorById[report.id],
+                        onEditUserReportedFps = {
+                            editingFpsSessionId = report.id
+                            editingFpsStartInRemove = false
+                        },
+                        onRemoveUserReportedFps = {
+                            editingFpsSessionId = report.id
+                            editingFpsStartInRemove = true
+                        },
+                        onShareReportCard = {
+                            if (sharingReportId != null) return@BenchmarkReportCard
+                            sharingReportId = report.id
+                            shareErrorById = shareErrorById - report.id
+                            shareScope.launch {
+                                when (val result = reportCardShareAction(context, report, stats)) {
+                                    is ReportCardExportResult.Success -> {
+                                        sharingReportId = null
+                                        try {
+                                            onLaunchShareIntent(context, result.chooserIntent)
+                                        } catch (t: Throwable) {
+                                            shareErrorById = shareErrorById + (
+                                                report.id to "Unable to open share sheet: ${t.message ?: "No app available to share"}"
+                                                )
+                                        }
+                                    }
+                                    is ReportCardExportResult.Failure -> {
+                                        sharingReportId = null
+                                        shareErrorById = shareErrorById + (report.id to result.userMessage)
+                                    }
+                                }
+                            }
+                        },
+                        onDismissShareError = {
+                            shareErrorById = shareErrorById - report.id
+                        }
+                    )
                 }
             }
 
@@ -625,15 +712,42 @@ fun ReportsScreen(
                     },
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Text("Save as 'FPS Unavailable'", color = TextSecondary)
+                    Text("Skip FPS", color = TextSecondary)
                 }
+            }
+        )
+    }
+
+    val editingFpsTarget = visibleSessions.firstOrNull { it.id == editingFpsSessionId }
+    if (editingFpsTarget != null) {
+        ManualUserFpsDialog(
+            report = editingFpsTarget,
+            initialRemoveConfirmation = editingFpsStartInRemove,
+            onSave = { updatedFps ->
+                val targetId = editingFpsTarget.id
+                editingFpsSessionId = null
+                editingFpsStartInRemove = false
+                onUpdateUserReportedFps(targetId, updatedFps)
+            },
+            onDismiss = {
+                editingFpsSessionId = null
+                editingFpsStartInRemove = false
             }
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun BenchmarkReportCard(report: BenchmarkSessionReport) {
+fun BenchmarkReportCard(
+    report: BenchmarkSessionReport,
+    isSharingReportCard: Boolean = false,
+    shareErrorMessage: String? = null,
+    onEditUserReportedFps: (() -> Unit)? = null,
+    onRemoveUserReportedFps: (() -> Unit)? = null,
+    onShareReportCard: (() -> Unit)? = null,
+    onDismissShareError: (() -> Unit)? = null
+) {
     val hasTemp = report.startTempC > 0f && report.peakTempC > 0f
     val deltaTemp = report.peakTempC - report.startTempC
     val deltaSign = if (deltaTemp >= 0) "+" else ""
@@ -706,6 +820,91 @@ fun BenchmarkReportCard(report: BenchmarkSessionReport) {
             )
         }
 
+        // Dedicated User-Reported FPS section (strictly manual, separate from measured device telemetry)
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("session_user_fps_section_${report.id}"),
+            shape = RoundedCornerShape(12.dp),
+            color = GlassSteel,
+            border = BorderStroke(
+                1.dp,
+                if (hasUserReportedFps(report)) ZeroXAccentBright.copy(alpha = 0.42f) else SurfaceTitaniumBorder
+            )
+        ) {
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column(
+                    modifier = Modifier.align(Alignment.CenterVertically),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "USER-REPORTED FPS · MANUAL",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (hasUserReportedFps(report)) ZeroXAccentSoft else TextMuted,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = report.userReportedFps?.takeIf { it > 0f }?.let {
+                            "${com.example.data.ManualFpsValidator.formatFps(it)} FPS"
+                        } ?: "Not Provided",
+                        style = TelemetryMonoStyle.copy(fontSize = 14.sp),
+                        color = if (hasUserReportedFps(report)) TextPrimary else TextSecondary
+                    )
+                    Text(
+                        text = "Entered manually from an external overlay (not measured by ZeroX Boost)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted
+                    )
+                }
+
+                if (onEditUserReportedFps != null || (onRemoveUserReportedFps != null && hasUserReportedFps(report))) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (onEditUserReportedFps != null) {
+                            OutlinedButton(
+                                onClick = onEditUserReportedFps,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("session_edit_user_fps_${report.id}"),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, ZeroXAccentBright.copy(alpha = 0.55f))
+                            ) {
+                                Text(
+                                    text = if (hasUserReportedFps(report)) "Edit" else "Add FPS",
+                                    color = ZeroXAccentSoft,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                        if (onRemoveUserReportedFps != null && hasUserReportedFps(report)) {
+                            TextButton(
+                                onClick = onRemoveUserReportedFps,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("session_remove_user_fps_${report.id}")
+                            ) {
+                                Text(
+                                    text = "Remove",
+                                    color = NeonRed,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         val comparisonDetails = remember(report) {
             com.example.data.PerformanceAdvisorEngine.generateSessionComparisonReport(report)
         }
@@ -732,6 +931,91 @@ fun BenchmarkReportCard(report: BenchmarkSessionReport) {
                 color = TextPrimary
             )
         }
+
+        if (onShareReportCard != null) {
+            OutlinedButton(
+                onClick = onShareReportCard,
+                enabled = !isSharingReportCard,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("session_share_report_card_${report.id}"),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (isSharingReportCard) SurfaceTitaniumBorderBright else ZeroXAccentBright.copy(alpha = 0.65f)
+                ),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = GlassSteel.copy(alpha = 0.85f),
+                    contentColor = MetallicSilver
+                )
+            ) {
+                if (isSharingReportCard) {
+                    CircularProgressIndicator(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .testTag("session_share_loading_${report.id}"),
+                        strokeWidth = 2.dp,
+                        color = ZeroXAccentSoft
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Generating Report Card...",
+                        color = MetallicSilver,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = null,
+                        tint = ZeroXAccentSoft,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Share Report Card",
+                        color = TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        }
+
+        if (!shareErrorMessage.isNullOrBlank()) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("session_share_error_${report.id}"),
+                shape = RoundedCornerShape(10.dp),
+                color = NeonRed.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, NeonRed.copy(alpha = 0.48f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = shareErrorMessage,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ErrorRedBright,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (onDismissShareError != null) {
+                        TextButton(
+                            onClick = onDismissShareError,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("Dismiss", color = MetallicSilver, fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -752,7 +1036,7 @@ internal fun buildProTelemetryReportSummary(
     stabilityPct: Int
 ): String {
     val sb = StringBuilder()
-    sb.appendLine("ZeroX BOOST PRO — Telemetry & Stability Report")
+    sb.appendLine("ZeroX Boost Pro — Session & Stability Report")
     sb.appendLine("Device: ${stats.deviceModel} | SoC: ${stats.cpuModel} | Android ${stats.androidVersion} (API ${stats.sdkInt})")
     sb.appendLine("Sessions Analyzed: ${sessions.size} | Thermal Stability Rate: $stabilityPct%")
     sb.appendLine("---")

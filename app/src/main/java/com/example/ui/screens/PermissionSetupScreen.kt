@@ -176,7 +176,7 @@ fun PermissionSetupScreen(
                             }
                         } else {
                             PrimaryGradientButton(
-                                text = "Done & Return",
+                                text = "Done",
                                 onClick = onFinishSetup,
                                 icon = Icons.Default.Check,
                                 modifier = Modifier.testTag("permission_center_done_button")
@@ -274,9 +274,9 @@ fun PermissionSetupScreen(
                                 )
                                 Text(
                                     text = if (audit.hasOverlayPermission) {
-                                        "Overlay ready."
+                                        "Overlay permission is ready."
                                     } else {
-                                        "Allow Overlay for sidebar. Others are optional."
+                                        "Allow Display Over Other Apps to use the sidebar. Other permissions are optional."
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = TextSecondary,
@@ -327,7 +327,7 @@ fun PermissionSetupScreen(
                         ) {
                             Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = NeonGreen, modifier = Modifier.size(18.dp))
                             Text(
-                                text = "Local-only permissions. Zero personal data collected or uploaded.",
+                                text = "Device metrics and profiles stay on your device. Ads and Pro billing use Google Mobile Ads and Google Play.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary
                             )
@@ -502,7 +502,7 @@ private fun PermissionControlCard(
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.CheckCircle, contentDescription = null, tint = NeonGreen, modifier = Modifier.size(16.dp))
-                        Text("Active & Authorized", style = MaterialTheme.typography.labelMedium, color = NeonGreen)
+                        Text("Permission active", style = MaterialTheme.typography.labelMedium, color = NeonGreen)
                     }
                     TextButton(
                         onClick = onOpenSettingsClick,

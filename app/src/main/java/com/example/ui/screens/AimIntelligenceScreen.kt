@@ -395,10 +395,16 @@ fun SensitivityCalculatorSection(
                 Text(text = "Game", style = MaterialTheme.typography.labelMedium, color = TextSecondary)
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     games.forEach { game ->
+                        val shortGameLabel = when (game) {
+                            "BGMI / PUBG Mobile" -> "BGMI / PUBG"
+                            "Free Fire MAX" -> "Free Fire"
+                            "Call of Duty: Mobile" -> "COD Mobile"
+                            else -> game
+                        }
                         FilterChip(
                             selected = selectedGame == game,
                             onClick = { selectedGame = game },
-                            label = { Text(game.take(10), fontSize = 10.sp) },
+                            label = { Text(shortGameLabel, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             colors = FilterChipDefaults.filterChipColors(selectedContainerColor = ZeroXAccent.copy(alpha = 0.2f), selectedLabelColor = ZeroXAccentSoft),
                             modifier = Modifier.weight(1f)
                         )
@@ -694,7 +700,7 @@ fun RotationCalibrationSection(
                 SpecRow("Style", res.recommendedStyle)
                 SpecRow("Velocity", "${res.avgSpeedPxPerSec.toInt()} px/s (${res.durationMs}ms)")
                 SpecRow("Consistency", "${res.consistencyScore.toInt()}%")
-                SpecRow("Suggested Gen", "${res.recommendedGeneralSensitivity}")
+                SpecRow("Suggested Sens", "${res.recommendedGeneralSensitivity}")
             }
         }
     }
@@ -1052,7 +1058,7 @@ fun AimTrainerMiniGameSection(
 @Composable
 fun AccuracyAnalyticsSection(history: List<AimTrainingSessionStats>) {
     GameBoostSurfaceCard(containerColor = SurfaceTitanium, borderColor = SurfaceTitaniumBorder) {
-        Text(text = "Aim Training History & Analytics", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+        Text(text = "Training History", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
 
         if (history.isEmpty()) {
             GameBoostEmptyState(

@@ -35,6 +35,7 @@ data class BenchmarkSessionReport(
     val measuredAvgFps: Float? = null, // null = FPS Unavailable
     val measuredMinFps: Float? = null, // null = Unavailable
     val measuredFrameTimeMs: Float? = null, // null = Unavailable
+    val userReportedFps: Float? = null, // null = User-reported FPS not provided
     val throttlingObserved: Boolean = false,
     val testNotes: String = "",
     val conclusion: String,
@@ -201,6 +202,51 @@ object SessionAnalyticsAggregator {
     }
 }
 
+sealed class ManualFpsValidationResult {
+    data class Valid(val fps: Float) : ManualFpsValidationResult()
+    data class Invalid(val errorMessage: String) : ManualFpsValidationResult()
+}
+
+object ManualFpsValidator {
+    const val MIN_FPS = 1.0f
+    const val MAX_FPS = 240.0f
+
+    fun validateInput(rawInput: String): ManualFpsValidationResult {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) {
+            return ManualFpsValidationResult.Invalid("Enter a valid numeric FPS value between 1 and 240.")
+        }
+        val parsed = trimmed.toFloatOrNull()
+            ?: return ManualFpsValidationResult.Invalid("Enter a valid number (for example, 59.5 or 60).")
+        return validateNumber(parsed)
+    }
+
+    fun validateNumber(value: Float?): ManualFpsValidationResult {
+        if (value == null) {
+            return ManualFpsValidationResult.Invalid("Enter a valid numeric FPS value between 1 and 240.")
+        }
+        if (value.isNaN() || value.isInfinite()) {
+            return ManualFpsValidationResult.Invalid("FPS cannot be NaN or infinite.")
+        }
+        if (value <= 0f) {
+            return ManualFpsValidationResult.Invalid("FPS must be greater than 0.")
+        }
+        if (value < MIN_FPS || value > MAX_FPS) {
+            return ManualFpsValidationResult.Invalid("Supported manual FPS range is 1 to 240 FPS.")
+        }
+        return ManualFpsValidationResult.Valid(value)
+    }
+
+    fun formatFps(fps: Float): String {
+        val roundedInt = kotlin.math.round(fps)
+        return if (kotlin.math.abs(fps - roundedInt) < 0.05f) {
+            roundedInt.toInt().toString()
+        } else {
+            String.format(java.util.Locale.US, "%.1f", fps)
+        }
+    }
+}
+
 object BenchmarkRepository {
     private val sessions = mutableListOf<BenchmarkSessionReport>()
 
@@ -208,6 +254,13 @@ object BenchmarkRepository {
 
     fun addSession(report: BenchmarkSessionReport) {
         sessions.add(0, report)
+    }
+
+    fun updateUserReportedFps(sessionId: String, userReportedFps: Float?): Boolean {
+        val idx = sessions.indexOfFirst { it.id == sessionId }
+        if (idx < 0) return false
+        sessions[idx] = sessions[idx].copy(userReportedFps = userReportedFps)
+        return true
     }
 
     fun clearHistory() {

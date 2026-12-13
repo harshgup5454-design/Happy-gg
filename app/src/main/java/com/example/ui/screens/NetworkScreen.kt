@@ -196,7 +196,7 @@ fun NetworkScreen(
                     }
 
                     PrimaryGradientButton(
-                        text = "Test Gateway",
+                        text = "Run Ping Test",
                         icon = Icons.Default.Speed,
                         onClick = onTestPing,
                         modifier = Modifier.testTag("network_run_ping_button")
@@ -327,7 +327,7 @@ fun NetworkScreen(
                         )
                     }
                     Text(
-                        text = "${stats.connectionType} · Gateway ping measures public backbone RTT; >5% packet loss causes multiplayer stutter.",
+                        text = "${stats.connectionType} · Ping checks public server response time; packet loss above 5% can cause lag in online games.",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
@@ -354,7 +354,7 @@ fun NetworkScreen(
                     GameBoostEmptyState(
                         icon = Icons.Default.NetworkCheck,
                         title = "No Tests Yet",
-                        description = "Run a gateway test above to measure ping, jitter, and DNS.",
+                        description = "Run a ping test above to measure latency, jitter, and DNS.",
                         accentColor = ZeroXAccentBright
                     )
                 }

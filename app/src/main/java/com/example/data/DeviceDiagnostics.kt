@@ -157,6 +157,10 @@ data class DeviceDiagnosticReport(
 // ==========================================
 object DeviceDiagnosticsEngine {
 
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    internal var storageWalkCountForTesting: Int = 0
+
     fun formatBytes(bytes: Long): String {
         val kb = bytes / 1024.0
         val mb = kb / 1024.0
@@ -173,6 +177,7 @@ object DeviceDiagnosticsEngine {
      * Storage Analyzer using official StatFs and app-accessible sandbox paths.
      */
     fun analyzeStorage(context: Context): StorageDiagnosticData {
+        storageWalkCountForTesting++
         val dataDir = Environment.getDataDirectory()
         val stat = StatFs(dataDir.path)
         val blockSize = stat.blockSizeLong
@@ -528,7 +533,7 @@ object DeviceDiagnosticsEngine {
      */
     fun generateDiagnosticReport(
         context: Context,
-        storage: StorageDiagnosticData,
+        storage: StorageDiagnosticData?,
         display: DisplayDiagnosticData,
         battery: BatteryDiagnosticData,
         system: SystemCompatibilityData,
@@ -537,7 +542,12 @@ object DeviceDiagnosticsEngine {
         val timestamp = System.currentTimeMillis()
         val deviceModel = "${Build.MANUFACTURER.uppercase()} ${Build.MODEL}"
 
-        val storageSummary = "Internal Storage: ${storage.availableInternalGb} GB free / ${storage.totalInternalGb} GB total (${storage.usagePercent}% used). App cache: ${storage.totalAppFootprintFormatted}."
+        val availStorageGb = storage?.availableInternalGb ?: deviceStats.availableStorageGb
+        val totalStorageGb = storage?.totalInternalGb ?: deviceStats.totalStorageGb
+        val storagePct = storage?.usagePercent ?: deviceStats.storageUsagePercent
+        val cacheSummary = storage?.totalAppFootprintFormatted ?: "Not scanned (open Storage tab to analyze)"
+
+        val storageSummary = "Internal Storage: $availStorageGb GB free / $totalStorageGb GB total ($storagePct% used). App cache: $cacheSummary."
         val displaySummary = "Display: ${display.resolutionPx} (${display.densityDpi} DPI, ${display.densityCategory}) at ${display.currentRefreshRateHz.toInt()} Hz."
         val tempText = if (battery.temperatureC > 0f) "${battery.temperatureC}°C" else "N/A"
         val batterySummary = "Battery: ${battery.levelPercent}% (${battery.status}). Temperature: $tempText. Health: ${battery.healthCategory}." +
@@ -552,8 +562,8 @@ object DeviceDiagnosticsEngine {
         if (deviceStats.powerManagerThermalStatusCode >= 2) {
             actions.add("OS signaled active thermal throttling. Reduce in-game graphic shader complexity to sustain steady frame rates.")
         }
-        if (storage.usagePercent >= 90) {
-            actions.add("Internal storage headroom is low (${storage.availableInternalGb} GB free). Free up storage via Android Settings to prevent asset streaming stutters.")
+        if (storagePct >= 90) {
+            actions.add("Internal storage headroom is low ($availStorageGb GB free). Free up storage via Android Settings to prevent asset streaming stutters.")
         }
         if (!system.overlayPermissionGranted) {
             actions.add("Grant 'Display over other apps' permission to enable the ZeroX Boost in-game floating toolbox.")
@@ -573,8 +583,8 @@ object DeviceDiagnosticsEngine {
             appendLine("SoC / Board: ${deviceStats.cpuModel} (${deviceStats.cpuCores} cores)")
             appendLine("------------------------------------------")
             appendLine("1. STORAGE DIAGNOSTICS")
-            appendLine("   • Internal: ${storage.availableInternalGb} GB available / ${storage.totalInternalGb} GB total (${storage.usagePercent}% used)")
-            appendLine("   • ZeroX Boost Cache: ${storage.totalAppFootprintFormatted}")
+            appendLine("   • Internal: $availStorageGb GB available / $totalStorageGb GB total ($storagePct% used)")
+            appendLine("   • ZeroX Boost Cache: $cacheSummary")
             appendLine("2. DISPLAY DIAGNOSTICS")
             appendLine("   • Resolution: ${display.resolutionPx} (${display.resolutionDp})")
             appendLine("   • Density: ${display.densityDpi} DPI (${display.densityCategory})")

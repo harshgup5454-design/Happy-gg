@@ -240,6 +240,265 @@ class DeviceControlEngineTest {
             )
         }
     }
+
+    @Test
+    fun testHudBrightnessAdjustAndRestorePreservesInitialBaselineAcrossRepeatedSliderMoves() = runBlocking {
+        val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as android.app.AppOpsManager
+        val shadowAppOps = org.robolectric.Shadows.shadowOf(appOps)
+        shadowAppOps.setMode(
+            android.app.AppOpsManager.OPSTR_WRITE_SETTINGS,
+            android.os.Process.myUid(),
+            context.packageName,
+            android.app.AppOpsManager.MODE_ALLOWED
+        )
+        try {
+            val cr = context.contentResolver
+            android.provider.Settings.System.putInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+            android.provider.Settings.System.putInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS, 95)
+
+            assertTrue(
+                DeviceControlEngine.applyManualBrightnessAdjustment(
+                    context = context,
+                    database = database,
+                    mode = android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
+                    level = 175
+                )
+            )
+            assertTrue(
+                DeviceControlEngine.applyManualBrightnessAdjustment(
+                    context = context,
+                    database = database,
+                    mode = android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
+                    level = 225
+                )
+            )
+            assertEquals(225, android.provider.Settings.System.getInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS))
+            val saved = deviceControlDao.getSavedSystemState()
+            assertNotNull(saved)
+            assertEquals(95, saved?.originalBrightnessLevel)
+
+            val result = DeviceControlEngine.restoreOriginalSettingsDetailed(context, database)
+            assertTrue(result.clearedBaseline)
+            assertTrue(result.restoredSettings.contains("Screen Brightness"))
+            assertEquals(95, android.provider.Settings.System.getInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS))
+            assertNull(deviceControlDao.getSavedSystemState())
+        } finally {
+            shadowAppOps.setMode(
+                android.app.AppOpsManager.OPSTR_WRITE_SETTINGS,
+                android.os.Process.myUid(),
+                context.packageName,
+                android.app.AppOpsManager.MODE_IGNORED
+            )
+        }
+    }
+
+    @Test
+    fun testHudBrightnessPreservesAndRestoresAutoBrightnessModeAndValue() = runBlocking {
+        val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as android.app.AppOpsManager
+        val shadowAppOps = org.robolectric.Shadows.shadowOf(appOps)
+        shadowAppOps.setMode(
+            android.app.AppOpsManager.OPSTR_WRITE_SETTINGS,
+            android.os.Process.myUid(),
+            context.packageName,
+            android.app.AppOpsManager.MODE_ALLOWED
+        )
+        try {
+            val cr = context.contentResolver
+            android.provider.Settings.System.putInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC)
+            android.provider.Settings.System.putInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS, 118)
+
+            // Balanced profile uses Keep Current brightness, then user drags HUD brightness to manual 210
+            DeviceControlEngine.applyProfile(context, ProfileType.BALANCED, database) {}
+            assertEquals(android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC, android.provider.Settings.System.getInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE))
+
+            assertTrue(
+                DeviceControlEngine.applyManualBrightnessAdjustment(
+                    context = context,
+                    database = database,
+                    mode = android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
+                    level = 210
+                )
+            )
+            assertEquals(android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL, android.provider.Settings.System.getInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE))
+            assertEquals(210, android.provider.Settings.System.getInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS))
+
+            val result = DeviceControlEngine.restoreOriginalSettingsDetailed(context, database)
+            assertTrue(result.clearedBaseline)
+            assertTrue(result.restoredSettings.contains("Screen Brightness"))
+            assertEquals(android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC, android.provider.Settings.System.getInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE))
+            assertEquals(118, android.provider.Settings.System.getInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS))
+        } finally {
+            shadowAppOps.setMode(
+                android.app.AppOpsManager.OPSTR_WRITE_SETTINGS,
+                android.os.Process.myUid(),
+                context.packageName,
+                android.app.AppOpsManager.MODE_IGNORED
+            )
+        }
+    }
+
+    @Test
+    fun testHudBrightnessDetectsManualOsChangeAndDoesNotOverwriteUserChoice() = runBlocking {
+        val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as android.app.AppOpsManager
+        val shadowAppOps = org.robolectric.Shadows.shadowOf(appOps)
+        shadowAppOps.setMode(
+            android.app.AppOpsManager.OPSTR_WRITE_SETTINGS,
+            android.os.Process.myUid(),
+            context.packageName,
+            android.app.AppOpsManager.MODE_ALLOWED
+        )
+        try {
+            val cr = context.contentResolver
+            android.provider.Settings.System.putInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC)
+            android.provider.Settings.System.putInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS, 100)
+
+            assertTrue(
+                DeviceControlEngine.applyManualBrightnessAdjustment(
+                    context = context,
+                    database = database,
+                    mode = android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
+                    level = 200
+                )
+            )
+
+            // Simulate user manually dragging Android Quick Settings brightness slider to 65
+            android.provider.Settings.System.putInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS, 65)
+
+            val result = DeviceControlEngine.restoreOriginalSettingsDetailed(context, database)
+            assertTrue(result.clearedBaseline)
+            assertTrue(result.skippedUserModified.contains("Screen Brightness"))
+            assertEquals(65, android.provider.Settings.System.getInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS))
+            assertEquals(android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL, android.provider.Settings.System.getInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE))
+        } finally {
+            shadowAppOps.setMode(
+                android.app.AppOpsManager.OPSTR_WRITE_SETTINGS,
+                android.os.Process.myUid(),
+                context.packageName,
+                android.app.AppOpsManager.MODE_IGNORED
+            )
+        }
+    }
+
+    @Test
+    fun testHudBrightnessHandlesRevokedWriteSettingsGracefullyWithoutLosingBaseline() = runBlocking {
+        val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as android.app.AppOpsManager
+        val shadowAppOps = org.robolectric.Shadows.shadowOf(appOps)
+        shadowAppOps.setMode(
+            android.app.AppOpsManager.OPSTR_WRITE_SETTINGS,
+            android.os.Process.myUid(),
+            context.packageName,
+            android.app.AppOpsManager.MODE_ALLOWED
+        )
+        try {
+            val cr = context.contentResolver
+            android.provider.Settings.System.putInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC)
+            android.provider.Settings.System.putInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS, 110)
+
+            assertTrue(
+                DeviceControlEngine.applyManualBrightnessAdjustment(
+                    context = context,
+                    database = database,
+                    mode = android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
+                    level = 220
+                )
+            )
+
+            // Revoke WRITE_SETTINGS mid-session
+            shadowAppOps.setMode(
+                android.app.AppOpsManager.OPSTR_WRITE_SETTINGS,
+                android.os.Process.myUid(),
+                context.packageName,
+                android.app.AppOpsManager.MODE_IGNORED
+            )
+            assertFalse(
+                DeviceControlEngine.applyManualBrightnessAdjustment(
+                    context = context,
+                    database = database,
+                    mode = android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
+                    level = 140
+                )
+            )
+            // Restore while revoked must preserve baseline and report permissionUnavailable
+            val whileRevoked = DeviceControlEngine.restoreOriginalSettingsDetailed(context, database)
+            assertFalse(whileRevoked.clearedBaseline)
+            assertTrue(whileRevoked.permissionUnavailable.contains("Modify System Settings"))
+            assertNotNull(deviceControlDao.getSavedSystemState())
+            assertEquals(110, deviceControlDao.getSavedSystemState()?.originalBrightnessLevel)
+
+            // Re-grant permission and retry restoration
+            shadowAppOps.setMode(
+                android.app.AppOpsManager.OPSTR_WRITE_SETTINGS,
+                android.os.Process.myUid(),
+                context.packageName,
+                android.app.AppOpsManager.MODE_ALLOWED
+            )
+            val recovered = DeviceControlEngine.restoreOriginalSettingsDetailed(context, database)
+            assertTrue(recovered.clearedBaseline)
+            assertEquals(android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC, android.provider.Settings.System.getInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE))
+            assertEquals(110, android.provider.Settings.System.getInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS))
+        } finally {
+            shadowAppOps.setMode(
+                android.app.AppOpsManager.OPSTR_WRITE_SETTINGS,
+                android.os.Process.myUid(),
+                context.packageName,
+                android.app.AppOpsManager.MODE_IGNORED
+            )
+        }
+    }
+
+    @Test
+    fun testHudBrightnessRecoversAfterProcessDeathViaPersistedBaselineAndTargets() = runBlocking {
+        val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as android.app.AppOpsManager
+        val shadowAppOps = org.robolectric.Shadows.shadowOf(appOps)
+        shadowAppOps.setMode(
+            android.app.AppOpsManager.OPSTR_WRITE_SETTINGS,
+            android.os.Process.myUid(),
+            context.packageName,
+            android.app.AppOpsManager.MODE_ALLOWED
+        )
+        val dbFile = context.getDatabasePath("hud_brightness_recovery_test.db")
+        dbFile.delete()
+        val firstProcessDb = Room.databaseBuilder(context, GameBoostDatabase::class.java, dbFile.name)
+            .allowMainThreadQueries()
+            .build()
+        var recoveredDb: GameBoostDatabase? = null
+        try {
+            val cr = context.contentResolver
+            android.provider.Settings.System.putInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC)
+            android.provider.Settings.System.putInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS, 130)
+
+            assertTrue(
+                DeviceControlEngine.applyManualBrightnessAdjustment(
+                    context = context,
+                    database = firstProcessDb,
+                    mode = android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
+                    level = 235
+                )
+            )
+            firstProcessDb.close()
+
+            // Re-open database as a fresh process recovery would via SessionRestorationCoordinator
+            recoveredDb = Room.databaseBuilder(context, GameBoostDatabase::class.java, dbFile.name)
+                .allowMainThreadQueries()
+                .build()
+            val recovery = SessionRestorationCoordinator.restoreAllSessionSettings(context, recoveredDb)
+            assertTrue(recovery.clearedBaseline)
+            assertTrue(recovery.restoredSettings.contains("Screen Brightness"))
+            assertEquals(android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC, android.provider.Settings.System.getInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS_MODE))
+            assertEquals(130, android.provider.Settings.System.getInt(cr, android.provider.Settings.System.SCREEN_BRIGHTNESS))
+            assertNull(recoveredDb.deviceControlDao().getSavedSystemState())
+        } finally {
+            try { firstProcessDb.close() } catch (_: Exception) {}
+            try { recoveredDb?.close() } catch (_: Exception) {}
+            dbFile.delete()
+            shadowAppOps.setMode(
+                android.app.AppOpsManager.OPSTR_WRITE_SETTINGS,
+                android.os.Process.myUid(),
+                context.packageName,
+                android.app.AppOpsManager.MODE_IGNORED
+            )
+        }
+    }
 }
 
 

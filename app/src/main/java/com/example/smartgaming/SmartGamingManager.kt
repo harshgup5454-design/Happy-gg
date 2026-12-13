@@ -65,7 +65,7 @@ data class AutopilotState(
     val networkJitterMs: Int = 0,
     val networkType: String = "Unknown",
     val protectionStatus: GamingProtectionStatus = GamingProtectionStatus(),
-    val lastSessionSummary: String = "Pre-game profile idle. Switch Master ON to apply supported Android display & DND settings when launching from ZeroX Boost."
+    val lastSessionSummary: String = "Idle. Turn on Autopilot to apply display and Do Not Disturb settings when launching games."
 )
 
 object SmartGamingManager {
@@ -240,7 +240,7 @@ object SmartGamingManager {
         if (profileDef.enableWifiLock) {
             when {
                 applyResult.wifiLockDeferredForBattery -> {
-                    skipped.add("ZeroX Wi-Fi Low-Latency lock deferred (Battery Saver / low-battery backoff; user Wi-Fi settings untouched)")
+                    skipped.add("Wi-Fi low-latency lock paused (low battery; system Wi-Fi settings unchanged)")
                 }
                 applyResult.wifiLockHeld -> {
                     applied.add("Wi-Fi Low-Latency lock acquired")
@@ -254,7 +254,7 @@ object SmartGamingManager {
         }
 
         if (isNoHudMode) {
-            skipped.add("No-HUD mode: overlay & continuous telemetry polling disabled")
+            skipped.add("No-HUD Mode: floating sidebar and background polling off")
         } else {
             applied.add("Thermal & battery telemetry monitoring (${intervalMs / 1000}s cadence)")
         }
@@ -377,7 +377,11 @@ object SmartGamingManager {
         if (!currentBeforeRestore.isSessionActive) {
             return RestoreResult(restoredAny = false)
         }
+        com.example.service.GamingOverlayService.setVerifiedForegroundPackage(null)
         com.example.service.GamingOverlayService.stopAutoStartedOverlay(context)
+        com.example.data.OverlayPreferences.update(context) {
+            it.copy(edgeTouchGuardEnabled = false, edgeTouchGuardManualConfirmed = false)
+        }
         val restoreResult = SessionRestorationCoordinator.restoreAllSessionSettings(context, database)
         val startElapsedMs = currentBeforeRestore.sessionStartElapsedMs
         val startMs = currentBeforeRestore.sessionStartTimeMs

@@ -39,6 +39,8 @@ import com.example.ads.*
 import com.example.data.*
 import com.example.ui.components.*
 import com.example.ui.theme.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 @Composable
@@ -120,7 +122,7 @@ fun GamingSpaceScreen(
             item {
                 GameBoostScreenHeader(
                     title = "Gaming Space",
-                    subtitle = "Your library & quick launch",
+                    subtitle = "Game library and quick launch",
                     icon = Icons.Default.SportsEsports,
                     iconTint = ZeroXAccentBright,
                     trailingContent = {
@@ -175,13 +177,13 @@ fun GamingSpaceScreen(
                                 showDot = true
                             )
                             Text(
-                                text = "Esports Game Vault",
+                                text = "Game Library",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = TextPrimary,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Tap Play for per-game tuning & overlay",
+                                text = "Choose a game to tune settings and launch",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary,
                                 maxLines = 1,
@@ -252,7 +254,7 @@ fun GamingSpaceScreen(
             item {
                 ZeroXSegmentedControl(
                     options = listOf(
-                        0 to "Vault (${vaultGames.size})",
+                        0 to "Library (${vaultGames.size})",
                         1 to "Guides",
                         2 to "Sessions (${benchmarkSessions.size})"
                     ),
@@ -404,8 +406,8 @@ fun GamingSpaceScreen(
                         item {
                             GameBoostEmptyState(
                                 icon = Icons.Default.SportsEsports,
-                                title = "No games",
-                                description = "Add installed games to launch with a profile.",
+                                title = "No games added",
+                                description = "Add installed games to launch with saved settings.",
                                 accentColor = ZeroXAccentBright,
                                 actionLabel = "Add Games",
                                 onActionClick = {
@@ -482,7 +484,7 @@ fun GamingSpaceScreen(
                                 title = "No sessions",
                                 description = "Launch a game with auto-track on.",
                                 accentColor = ZeroXAccentBright,
-                                actionLabel = "Open Vault",
+                                actionLabel = "Open Library",
                                 onActionClick = { selectedTab = 0 }
                             )
                         }
@@ -599,8 +601,15 @@ fun GameVaultCard(
     onToggleFavorite: () -> Unit,
     onRemove: () -> Unit
 ) {
-    val appIcon: ImageBitmap? = remember(game.packageName) {
-        GameSpaceManager.getAppIcon(context, game.packageName)
+    val appIcon by produceState<ImageBitmap?>(
+        initialValue = GameSpaceManager.getCachedAppIcon(game.packageName),
+        key1 = game.packageName
+    ) {
+        if (value == null) {
+            value = withContext(Dispatchers.IO) {
+                GameSpaceManager.getAppIcon(context, game.packageName)
+            }
+        }
     }
 
     Surface(
@@ -646,9 +655,10 @@ fun GameVaultCard(
                             border = BorderStroke(1.dp, SurfaceTitaniumBorderBright.copy(alpha = 0.78f))
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                if (appIcon != null) {
+                                val renderedAppIcon = appIcon
+                                if (renderedAppIcon != null) {
                                     Image(
-                                        bitmap = appIcon,
+                                        bitmap = renderedAppIcon,
                                         contentDescription = game.name,
                                         modifier = Modifier
                                             .fillMaxSize()
@@ -679,7 +689,7 @@ fun GameVaultCard(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 StatusPillBadge(
-                                    text = "${game.fpsLock} FPS",
+                                    text = "${game.fpsLock} Target",
                                     color = if (game.isInstalled) ZeroXAccentSoft else NeonOrange,
                                     showDot = false
                                 )
@@ -1065,7 +1075,18 @@ fun AddGameDialog(
                                 .weight(1f, fill = false),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            items(filteredApps) { app ->
+                            items(filteredApps, key = { it.packageName }) { app ->
+                                val rowContext = LocalContext.current
+                                val lazyIcon by produceState<ImageBitmap?>(
+                                    initialValue = app.iconBitmap ?: GameSpaceManager.getCachedAppIcon(app.packageName),
+                                    key1 = app.packageName
+                                ) {
+                                    if (value == null) {
+                                        value = withContext(Dispatchers.IO) {
+                                            GameSpaceManager.getAppIcon(rowContext, app.packageName)
+                                        }
+                                    }
+                                }
                                 Surface(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1080,9 +1101,10 @@ fun AddGameDialog(
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        if (app.iconBitmap != null) {
+                                        val renderedIcon = lazyIcon
+                                        if (renderedIcon != null) {
                                             Image(
-                                                bitmap = app.iconBitmap,
+                                                bitmap = renderedIcon,
                                                 contentDescription = app.appName,
                                                 modifier = Modifier
                                                     .size(36.dp)
@@ -1199,7 +1221,7 @@ fun FullGameProfileDialog(
                                             selectedFps = presetFps
                                             notes = "[Pro Preset: $label] Target ${presetFps}fps, ${presetMode.displayName}"
                                         } else {
-                                            proPresetHint = "Pro presets unlock with ZeroX Pro."
+                                            proPresetHint = "Pro presets require ZeroX Pro."
                                         }
                                     },
                                     label = { Text(label, fontSize = 10.sp) },

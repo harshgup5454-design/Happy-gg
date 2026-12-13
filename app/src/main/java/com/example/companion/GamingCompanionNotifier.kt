@@ -58,10 +58,10 @@ object GamingCompanionNotifier {
 
         val motivationChannel = NotificationChannel(
             CompanionNotificationType.DAILY_MOTIVATION.channelId,
-            "Daily Gaming Motivation",
+            "Daily Session Check-In",
             NotificationManager.IMPORTANCE_DEFAULT
         ).apply {
-            description = "One daily motivational gaming message"
+            description = "One daily session check-in message"
             setShowBadge(false)
         }
 
@@ -156,7 +156,7 @@ object GamingCompanionNotifier {
             }
             CompanionNotificationType.DAILY_MOTIVATION -> {
                 val nextIdx = GamingCompanionMessages.pickNextMotivationIndex(settings.lastMotivationMessageIndex)
-                "Test: Daily Gaming Motivation" to GamingCompanionMessages.getMotivationMessage(nextIdx)
+                "Test: Daily Session Check-In" to GamingCompanionMessages.getMotivationMessage(nextIdx)
             }
         }
         return postNotification(

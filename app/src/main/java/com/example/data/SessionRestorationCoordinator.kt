@@ -44,6 +44,9 @@ object SessionRestorationCoordinator {
         database: GameBoostDatabase
     ): RestoreResult {
         val appContext = context.applicationContext
+        OverlayPreferences.update(appContext) {
+            it.copy(edgeTouchGuardEnabled = false, edgeTouchGuardManualConfirmed = false)
+        }
         val result = DeviceControlEngine.restoreOriginalSettingsDetailed(appContext, database)
         GamePreparationManager.onSessionRestored(appContext, result)
         return result
@@ -59,6 +62,9 @@ object SessionRestorationCoordinator {
         database: GameBoostDatabase = GameBoostDatabase.getDatabase(context.applicationContext)
     ): RestoreResult {
         val appContext = context.applicationContext
+        OverlayPreferences.update(appContext) {
+            it.copy(edgeTouchGuardEnabled = false, edgeTouchGuardManualConfirmed = false)
+        }
         GamingOverlayService.setViewModelTelemetryActive(false)
         GamingOverlayService.stopOverlay(appContext)
         return if (SmartGamingManager.autopilotState.value.isSessionActive) {

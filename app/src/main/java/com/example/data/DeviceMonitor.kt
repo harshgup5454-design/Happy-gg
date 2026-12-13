@@ -58,12 +58,45 @@ object DeviceMonitor {
 
     private const val DEFAULT_CACHE_TTL_MS = 5_000L
     private const val STORAGE_CACHE_TTL_MS = 5L * 60L * 1000L
+    internal const val THERMAL_HEADROOM_MIN_INTERVAL_MS = 10_000L
+    private const val THERMAL_HEADROOM_UNSUPPORTED_NAN_THRESHOLD = 2
+
+    internal enum class ThermalHeadroomSupportState {
+        UNKNOWN,
+        SUPPORTED,
+        UNSUPPORTED_HAL
+    }
+
     private val storageCacheLock = Any()
     @Volatile
     private var lastStorageFetchElapsedMs: Long = 0L
     private var cachedTotalStorageGb: Float = 0f
     private var cachedAvailStorageGb: Float = 0f
     private var cachedStorageUsagePercent: Int = 0
+
+    private val thermalHeadroomLock = Any()
+    @Volatile
+    private var hasAttemptedThermalHeadroomCall: Boolean = false
+    @Volatile
+    private var lastThermalHeadroomCallElapsedMs: Long = 0L
+    @Volatile
+    private var cachedThermalHeadroom: Float = -1f
+    @Volatile
+    private var cachedIsThermalHeadroomSupported: Boolean = false
+    @Volatile
+    internal var thermalHeadroomSupportState: ThermalHeadroomSupportState = ThermalHeadroomSupportState.UNKNOWN
+    @Volatile
+    private var consecutiveUnthrottledNaNCount: Int = 0
+
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    internal var elapsedRealtimeProviderForTesting: () -> Long = {
+        android.os.SystemClock.elapsedRealtime()
+    }
+
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    internal var thermalHeadroomProviderForTesting: ((PowerManager, Int) -> Float)? = null
 
     @androidx.annotation.VisibleForTesting
     @Volatile
@@ -77,6 +110,21 @@ object DeviceMonitor {
     @Volatile
     internal var statsFetchCountForTesting: Int = 0
 
+    @androidx.annotation.VisibleForTesting
+    internal fun resetThermalHeadroomForTesting() {
+        synchronized(thermalHeadroomLock) {
+            hasAttemptedThermalHeadroomCall = false
+            lastThermalHeadroomCallElapsedMs = 0L
+            cachedThermalHeadroom = -1f
+            cachedIsThermalHeadroomSupported = false
+            thermalHeadroomSupportState = ThermalHeadroomSupportState.UNKNOWN
+            consecutiveUnthrottledNaNCount = 0
+            thermalHeadroomFetchCountForTesting = 0
+            thermalHeadroomProviderForTesting = null
+            elapsedRealtimeProviderForTesting = { android.os.SystemClock.elapsedRealtime() }
+        }
+    }
+
     /**
      * Returns a fresh telemetry snapshot if [maxAgeMs] has elapsed since the last sample,
      * otherwise reuses the recent sample to prevent duplicate Binder/StatFs/ThermalHeadroom
@@ -85,54 +133,70 @@ object DeviceMonitor {
      * When [includeThermalHeadroom] is false, skips [PowerManager.getThermalHeadroom] HAL IPC.
      * A cached snapshot with headroom satisfies both `true` and `false` requests within [maxAgeMs];
      * a cached minimal snapshot satisfies `false` requests and upgrades when `true` is requested.
+     * Even when snapshot cache expires or [getDeviceStats] is called directly,
+     * [PowerManager.getThermalHeadroom] remains strictly rate-limited to at most once per 10,000 ms.
      */
     fun getDeviceStatsCached(
         context: Context,
         maxAgeMs: Long = DEFAULT_CACHE_TTL_MS,
         includeThermalHeadroom: Boolean = true
     ): DeviceStats {
-        val now = android.os.SystemClock.elapsedRealtime()
+        val effectiveMaxAgeMs = maxAgeMs.coerceAtLeast(0L)
+        val now = elapsedRealtimeProviderForTesting()
         val existing = cachedStats
         val scopeSatisfied = !includeThermalHeadroom || cachedIncludesHeadroom
-        if (existing != null && scopeSatisfied && maxAgeMs > 0L && (now - lastFetchElapsedMs) in 0..maxAgeMs) {
+        if (existing != null && scopeSatisfied && effectiveMaxAgeMs > 0L && (now - lastFetchElapsedMs) in 0..effectiveMaxAgeMs) {
             return existing
         }
         synchronized(cacheLock) {
-            val recheckNow = android.os.SystemClock.elapsedRealtime()
+            val recheckNow = elapsedRealtimeProviderForTesting()
             val lockedExisting = cachedStats
             val lockedScopeSatisfied = !includeThermalHeadroom || cachedIncludesHeadroom
-            if (lockedExisting != null && lockedScopeSatisfied && maxAgeMs > 0L && (recheckNow - lastFetchElapsedMs) in 0..maxAgeMs) {
+            if (lockedExisting != null && lockedScopeSatisfied && effectiveMaxAgeMs > 0L && (recheckNow - lastFetchElapsedMs) in 0..effectiveMaxAgeMs) {
                 return lockedExisting
             }
             val fresh = getDeviceStats(context, includeThermalHeadroom = includeThermalHeadroom)
             cachedStats = fresh
             cachedIncludesHeadroom = includeThermalHeadroom
-            lastFetchElapsedMs = android.os.SystemClock.elapsedRealtime()
+            lastFetchElapsedMs = elapsedRealtimeProviderForTesting()
             return fresh
         }
     }
 
-    fun invalidateCache() {
+    fun invalidateCache(includeStorageCache: Boolean = false) {
         synchronized(cacheLock) {
             cachedStats = null
             cachedIncludesHeadroom = false
             lastFetchElapsedMs = 0L
         }
-        synchronized(storageCacheLock) {
-            lastStorageFetchElapsedMs = 0L
-            cachedTotalStorageGb = 0f
-            cachedAvailStorageGb = 0f
-            cachedStorageUsagePercent = 0
+        if (includeStorageCache) {
+            invalidateStorageCache()
+        }
+        // Intentionally do NOT reset thermalHeadroomLock here so cache invalidation cannot bypass
+        // Android's 10,000 ms PowerManager.getThermalHeadroom() throttling guarantee.
+    }
+
+    fun invalidateStorageCache() {
+        synchronized(cacheLock) {
+            cachedStats = null
+            cachedIncludesHeadroom = false
+            lastFetchElapsedMs = 0L
+            synchronized(storageCacheLock) {
+                lastStorageFetchElapsedMs = 0L
+                cachedTotalStorageGb = 0f
+                cachedAvailStorageGb = 0f
+                cachedStorageUsagePercent = 0
+            }
         }
     }
 
     private fun readStorageCached(): Triple<Float, Float, Int> {
-        val now = android.os.SystemClock.elapsedRealtime()
+        val now = elapsedRealtimeProviderForTesting()
         if (lastStorageFetchElapsedMs > 0L && (now - lastStorageFetchElapsedMs) in 0..STORAGE_CACHE_TTL_MS) {
             return Triple(cachedTotalStorageGb, cachedAvailStorageGb, cachedStorageUsagePercent)
         }
         synchronized(storageCacheLock) {
-            val recheck = android.os.SystemClock.elapsedRealtime()
+            val recheck = elapsedRealtimeProviderForTesting()
             if (lastStorageFetchElapsedMs > 0L && (recheck - lastStorageFetchElapsedMs) in 0..STORAGE_CACHE_TTL_MS) {
                 return Triple(cachedTotalStorageGb, cachedAvailStorageGb, cachedStorageUsagePercent)
             }
@@ -153,9 +217,65 @@ object DeviceMonitor {
             cachedTotalStorageGb = totalStorageGb
             cachedAvailStorageGb = availStorageGb
             cachedStorageUsagePercent = storageUsagePercent
-            lastStorageFetchElapsedMs = android.os.SystemClock.elapsedRealtime().coerceAtLeast(1L)
+            lastStorageFetchElapsedMs = elapsedRealtimeProviderForTesting().coerceAtLeast(1L)
             storageFetchCountForTesting++
             return Triple(totalStorageGb, availStorageGb, storageUsagePercent)
+        }
+    }
+
+    private fun readThermalHeadroomThrottled(powerManager: PowerManager): Pair<Float, Boolean> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return -1f to false
+        }
+        synchronized(thermalHeadroomLock) {
+            if (thermalHeadroomSupportState == ThermalHeadroomSupportState.UNSUPPORTED_HAL) {
+                return -1f to false
+            }
+            val now = elapsedRealtimeProviderForTesting()
+            val elapsed = now - lastThermalHeadroomCallElapsedMs
+            if (hasAttemptedThermalHeadroomCall && elapsed in 0 until THERMAL_HEADROOM_MIN_INTERVAL_MS) {
+                return cachedThermalHeadroom to cachedIsThermalHeadroomSupported
+            }
+            hasAttemptedThermalHeadroomCall = true
+            lastThermalHeadroomCallElapsedMs = now
+            thermalHeadroomFetchCountForTesting++
+            return try {
+                val headroom = thermalHeadroomProviderForTesting?.invoke(powerManager, 30)
+                    ?: powerManager.getThermalHeadroom(30)
+                if (!headroom.isNaN() && headroom.isFinite() && headroom >= 0f) {
+                    val rounded = String.format(Locale.US, "%.2f", headroom).toFloat()
+                    consecutiveUnthrottledNaNCount = 0
+                    thermalHeadroomSupportState = ThermalHeadroomSupportState.SUPPORTED
+                    cachedThermalHeadroom = rounded
+                    cachedIsThermalHeadroomSupported = true
+                    rounded to true
+                } else {
+                    if (thermalHeadroomSupportState == ThermalHeadroomSupportState.UNKNOWN) {
+                        consecutiveUnthrottledNaNCount++
+                        if (consecutiveUnthrottledNaNCount >= THERMAL_HEADROOM_UNSUPPORTED_NAN_THRESHOLD) {
+                            thermalHeadroomSupportState = ThermalHeadroomSupportState.UNSUPPORTED_HAL
+                        }
+                    }
+                    // Transient or initial NaN never fabricates thermal headroom values.
+                    cachedThermalHeadroom = -1f
+                    cachedIsThermalHeadroomSupported = false
+                    -1f to false
+                }
+            } catch (_: UnsupportedOperationException) {
+                thermalHeadroomSupportState = ThermalHeadroomSupportState.UNSUPPORTED_HAL
+                cachedThermalHeadroom = -1f
+                cachedIsThermalHeadroomSupported = false
+                -1f to false
+            } catch (_: SecurityException) {
+                thermalHeadroomSupportState = ThermalHeadroomSupportState.UNSUPPORTED_HAL
+                cachedThermalHeadroom = -1f
+                cachedIsThermalHeadroomSupported = false
+                -1f to false
+            } catch (_: Exception) {
+                cachedThermalHeadroom = -1f
+                cachedIsThermalHeadroomSupported = false
+                -1f to false
+            }
         }
     }
 
@@ -250,19 +370,11 @@ object DeviceMonitor {
                     else -> "Unknown status ($thermalStatusCode)"
                 }
 
-                // Thermal Headroom API (Android 11+ / API 30+) — skipped for minimal background polling
+                // Thermal Headroom API (Android 11+ / API 30+) — strictly throttled >= 10,000 ms across all callers
                 if (includeThermalHeadroom && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    try {
-                        thermalHeadroomFetchCountForTesting++
-                        val headroom = powerManager.getThermalHeadroom(30)
-                        if (!headroom.isNaN() && headroom.isFinite() && headroom >= 0f) {
-                            thermalHeadroom = String.format(Locale.US, "%.2f", headroom).toFloat()
-                            isThermalHeadroomSupported = true
-                        }
-                    } catch (_: Exception) {
-                        thermalHeadroom = -1f
-                        isThermalHeadroomSupported = false
-                    }
+                    val (headroom, supported) = readThermalHeadroomThrottled(powerManager)
+                    thermalHeadroom = headroom
+                    isThermalHeadroomSupported = supported
                 }
             } catch (_: Exception) {
                 isThermalStatusSupported = false

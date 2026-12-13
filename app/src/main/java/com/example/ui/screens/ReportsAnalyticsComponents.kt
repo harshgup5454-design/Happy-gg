@@ -173,17 +173,34 @@ private fun AnalyticsMetricBox(
 @Composable
 fun SessionComparisonAndChartCard(
     sessions: List<BenchmarkSessionReport>,
-    maxSessionsCount: Int = 10
+    maxSessionsCount: Int = 10,
+    selectedPrimaryId: String? = null,
+    selectedBaselineId: String? = null,
+    onSelectPrimaryId: ((String) -> Unit)? = null,
+    onSelectBaselineId: ((String) -> Unit)? = null
 ) {
-    if (sessions.isEmpty()) return
-
-    var selectedPrimaryIndex by remember(sessions) { mutableIntStateOf(0) }
-    var selectedCompareIndex by remember(sessions) {
-        mutableIntStateOf(if (sessions.size > 1) 1 else 0)
+    val limitedSessions = remember(sessions, maxSessionsCount) {
+        sessions.take(maxSessionsCount)
     }
+    if (limitedSessions.isEmpty()) return
 
-    val safePrimary = sessions.getOrElse(selectedPrimaryIndex) { sessions.first() }
-    val safeCompare = sessions.getOrElse(selectedCompareIndex) { safePrimary }
+    var localPrimaryId by remember(limitedSessions) { mutableStateOf(limitedSessions.first().id) }
+    var localBaselineId by remember(limitedSessions) { mutableStateOf<String?>(null) }
+
+    val effectivePrimaryId = selectedPrimaryId ?: localPrimaryId
+    val effectiveBaselineId = selectedBaselineId ?: localBaselineId
+
+    val selection = remember(limitedSessions, effectivePrimaryId, effectiveBaselineId) {
+        resolveSessionSelection(limitedSessions, effectivePrimaryId, effectiveBaselineId)
+    }
+    val safePrimary = selection.primary ?: return
+    val safeCompare = selection.baseline
+    val compatibleCandidates = remember(selection.candidates) {
+        selection.candidates.filter { it.compatibility.isCompatible }
+    }
+    val incompatibleCandidates = remember(selection.candidates, safePrimary) {
+        selection.candidates.filter { !it.compatibility.isCompatible && it.session.id != safePrimary.id }
+    }
 
     GameBoostSurfaceCard(
         modifier = Modifier.testTag("reports_comparison_chart_card")
@@ -219,14 +236,20 @@ fun SessionComparisonAndChartCard(
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            sessions.take(maxSessionsCount).forEachIndexed { idx, session ->
+            limitedSessions.forEach { session ->
                 FilterChip(
-                    selected = idx == selectedPrimaryIndex,
-                    onClick = { selectedPrimaryIndex = idx },
+                    selected = session.id == safePrimary.id,
+                    onClick = {
+                        localPrimaryId = session.id
+                        onSelectPrimaryId?.invoke(session.id)
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("primary_session_chip_${session.id}"),
                     label = {
                         Text(
-                            text = session.sessionLabel.take(20),
-                            fontSize = 11.sp,
+                            text = session.sessionLabel.take(22),
+                            fontSize = 11.5.sp,
                             maxLines = 1
                         )
                     },
@@ -259,10 +282,11 @@ fun SessionComparisonAndChartCard(
                         text = "${safePrimary.gameTitle} • Temp Telemetry",
                         style = MaterialTheme.typography.labelLarge,
                         color = TextPrimary,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
+                    Spacer(modifier = Modifier.width(8.dp))
                     val hasPrimaryTemp = safePrimary.startTempC > 0f && safePrimary.peakTempC > 0f
                     Text(
                         text = if (hasPrimaryTemp) "${safePrimary.startTempC}°C → ${safePrimary.peakTempC}°C" else "N/A",
@@ -373,10 +397,14 @@ fun SessionComparisonAndChartCard(
             }
         }
 
-        // 2-Session Comparison Section
-        if (sessions.size >= 2) {
-            HorizontalDivider(color = SurfaceTitaniumBorder)
+        // Compatible 2-Session Comparison Section
+        HorizontalDivider(color = SurfaceTitaniumBorder)
 
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -388,27 +416,78 @@ fun SessionComparisonAndChartCard(
                     modifier = Modifier.size(18.dp)
                 )
                 Text(
-                    text = "Compare",
+                    text = "Compare Compatible Baseline",
                     style = MaterialTheme.typography.titleSmall,
                     color = TextPrimary,
                     fontWeight = FontWeight.SemiBold
                 )
             }
+            StatusPillBadge(
+                text = if (compatibleCandidates.isNotEmpty()) "${compatibleCandidates.size} READY" else "UNAVAILABLE",
+                color = if (compatibleCandidates.isNotEmpty()) MetallicSilver else AmberWarning,
+                showDot = false
+            )
+        }
 
+        if (compatibleCandidates.isEmpty() || safeCompare == null) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("comparison_empty_state"),
+                shape = RoundedCornerShape(12.dp),
+                color = GlassSteel,
+                border = BorderStroke(1.dp, SurfaceTitaniumBorder)
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = if (limitedSessions.size < 2) {
+                            "Record at least 2 sessions for ${safePrimary.gameTitle} to compare before/after telemetry."
+                        } else {
+                            "No compatible baseline session exists for ${safePrimary.sessionLabel} (${safePrimary.gameTitle})."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextPrimary
+                    )
+                    if (incompatibleCandidates.isNotEmpty()) {
+                        Text(
+                            text = "${incompatibleCandidates.size} session(s) excluded: ${
+                                incompatibleCandidates.joinToString("; ") {
+                                    "${it.session.sessionLabel} (${it.compatibility.reason})"
+                                }
+                            }",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary,
+                            modifier = Modifier.testTag("incompatible_sessions_notice")
+                        )
+                    }
+                }
+            }
+        } else {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                sessions.take(maxSessionsCount).forEachIndexed { idx, session ->
+                compatibleCandidates.forEach { candidate ->
+                    val session = candidate.session
                     FilterChip(
-                        selected = idx == selectedCompareIndex,
-                        onClick = { selectedCompareIndex = idx },
+                        selected = session.id == safeCompare.id,
+                        onClick = {
+                            localBaselineId = session.id
+                            onSelectBaselineId?.invoke(session.id)
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("compare_session_chip_${session.id}"),
                         label = {
+                            val labelSuffix = if (isSessionCharging(session)) " (Charging)" else ""
                             Text(
-                                text = session.sessionLabel.take(20),
-                                fontSize = 11.sp,
+                                text = "${session.sessionLabel.take(18)}$labelSuffix",
+                                fontSize = 11.5.sp,
                                 maxLines = 1
                             )
                         },
@@ -418,6 +497,21 @@ fun SessionComparisonAndChartCard(
                         )
                     )
                 }
+            }
+
+            if (incompatibleCandidates.isNotEmpty()) {
+                Text(
+                    text = "${incompatibleCandidates.size} incompatible session(s) excluded (${
+                        incompatibleCandidates.joinToString(", ") {
+                            "${it.session.sessionLabel}: ${it.compatibility.reason}"
+                        }
+                    })",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("incompatible_sessions_notice")
+                )
             }
 
             Surface(
@@ -450,29 +544,45 @@ fun SessionComparisonAndChartCard(
                         rightVal = if (safeCompare.startTempC > 0f && safeCompare.peakTempC > 0f) formatTempDelta(safeCompare.peakTempC - safeCompare.startTempC) else "N/A"
                     )
                     ComparisonMetricRow(
-                        metric = "Bat. Delta",
-                        leftVal = "${safePrimary.endBatteryLevel - safePrimary.startBatteryLevel}%",
-                        rightVal = "${safeCompare.endBatteryLevel - safeCompare.startBatteryLevel}%"
+                        metric = "Est. Bat. Drain",
+                        leftVal = formatBatteryDrainDisplay(safePrimary),
+                        rightVal = formatBatteryDrainDisplay(safeCompare)
+                    )
+                    ComparisonMetricRow(
+                        metric = "OS Thermal",
+                        leftVal = safePrimary.peakThermalStatus,
+                        rightVal = safeCompare.peakThermalStatus
                     )
                     ComparisonMetricRow(
                         metric = "Min Free RAM",
-                        leftVal = "${safePrimary.minAvailRamGb} GB",
-                        rightVal = "${safeCompare.minAvailRamGb} GB"
+                        leftVal = if (safePrimary.minAvailRamGb > 0f) "${safePrimary.minAvailRamGb} GB" else "N/A",
+                        rightVal = if (safeCompare.minAvailRamGb > 0f) "${safeCompare.minAvailRamGb} GB" else "N/A"
                     )
                     ComparisonMetricRow(
-                        metric = "Avg Ping",
-                        leftVal = if (safePrimary.avgPingMs > 0) "${safePrimary.avgPingMs} ms" else "N/A",
-                        rightVal = if (safeCompare.avgPingMs > 0) "${safeCompare.avgPingMs} ms" else "N/A"
+                        metric = "Ping / Jitter",
+                        leftVal = if (safePrimary.avgPingMs >= 0) "${safePrimary.avgPingMs}ms / ${safePrimary.avgJitterMs.coerceAtLeast(0)}ms" else "Offline",
+                        rightVal = if (safeCompare.avgPingMs >= 0) "${safeCompare.avgPingMs}ms / ${safeCompare.avgJitterMs.coerceAtLeast(0)}ms" else "Offline"
                     )
-                    ComparisonMetricRow(
-                        metric = "Throttled",
-                        leftVal = if (safePrimary.throttlingObserved) "Yes" else "No",
-                        rightVal = if (safeCompare.throttlingObserved) "Yes" else "No"
-                    )
+                    if (hasUserReportedFps(safePrimary) || hasUserReportedFps(safeCompare)) {
+                        ComparisonMetricRow(
+                            metric = "User FPS",
+                            leftVal = if (hasUserReportedFps(safePrimary)) String.format(Locale.US, "%.1f", safePrimary.userReportedFps) else "N/A",
+                            rightVal = if (hasUserReportedFps(safeCompare)) String.format(Locale.US, "%.1f", safeCompare.userReportedFps) else "N/A"
+                        )
+                    }
                 }
             }
         }
     }
+}
+
+private fun formatBatteryDrainDisplay(report: BenchmarkSessionReport): String {
+    if (report.startBatteryLevel <= 0 || report.endBatteryLevel <= 0) return "N/A"
+    if (report.endBatteryLevel > report.startBatteryLevel) {
+        return "Charging (+${report.endBatteryLevel - report.startBatteryLevel}%)"
+    }
+    val drain = report.startBatteryLevel - report.endBatteryLevel
+    return if (drain == 0) "0%" else "-$drain%"
 }
 
 @Composable

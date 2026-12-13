@@ -25,7 +25,7 @@ class PerformancePhase1Test {
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         DeviceMonitor.invalidateCache()
-        DeviceMonitor.thermalHeadroomFetchCountForTesting = 0
+        DeviceMonitor.resetThermalHeadroomForTesting()
         DeviceMonitor.statsFetchCountForTesting = 0
         GamingProtectionEngine.evaluateCountForTesting = 0
     }

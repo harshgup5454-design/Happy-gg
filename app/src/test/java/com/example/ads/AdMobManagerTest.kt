@@ -702,4 +702,42 @@ class AdMobManagerTest {
         assertEquals("ca-app-pub-9880038173911569/4673454081", AdMobConfig.PROD_BANNER_UNIT_ID)
         assertEquals("ca-app-pub-9880038173911569/1855719057", AdMobConfig.PROD_NATIVE_UNIT_ID)
     }
+
+    @Test
+    fun testDestroyBannerAdViewOncePreventsDuplicateDestroyCalls() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val adView = com.google.android.gms.ads.AdView(context)
+        val destroyedSet = java.util.Collections.synchronizedSet(
+            java.util.Collections.newSetFromMap(java.util.IdentityHashMap<com.google.android.gms.ads.AdView, Boolean>())
+        )
+        var destroyCalls = 0
+        var clearCalls = 0
+
+        assertTrue(
+            com.example.ui.components.destroyBannerAdViewOnce(
+                view = adView,
+                destroyedViews = destroyedSet,
+                onCleared = { clearCalls++ },
+                destroyAction = { destroyCalls++ }
+            )
+        )
+        assertFalse(
+            com.example.ui.components.destroyBannerAdViewOnce(
+                view = adView,
+                destroyedViews = destroyedSet,
+                onCleared = { clearCalls++ },
+                destroyAction = { destroyCalls++ }
+            )
+        )
+        assertFalse(
+            com.example.ui.components.destroyBannerAdViewOnce(
+                view = null,
+                destroyedViews = destroyedSet,
+                onCleared = { clearCalls++ },
+                destroyAction = { destroyCalls++ }
+            )
+        )
+        assertEquals(1, destroyCalls)
+        assertEquals(1, clearCalls)
+    }
 }

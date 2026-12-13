@@ -88,7 +88,7 @@ fun ToolsHubScreen(
             item {
                 GameBoostScreenHeader(
                     title = "Gaming Tools",
-                    subtitle = "Boost Center · Diagnostics & controls",
+                    subtitle = "Diagnostics, network, and device controls",
                     icon = Icons.Default.Memory,
                     iconTint = ZeroXAccentBright,
                     trailingContent = if (isAutopilotActive) {
@@ -141,7 +141,7 @@ fun ToolsHubScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "One-Tap Gaming Setup · Reversible DND, brightness & timeout",
+                                text = "Reversible Do Not Disturb, brightness, and screen timeout",
                                 color = MetallicSilverMuted,
                                 fontSize = 11.5.sp,
                                 maxLines = 1,
@@ -175,19 +175,19 @@ fun ToolsHubScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Tactical Deck",
+                                text = "Device Utility Suite",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = TextPrimary,
                                 fontWeight = FontWeight.Bold
                             )
                             StatusPillBadge(
-                                text = "ARSENAL",
+                                text = "TOOLS",
                                 color = ZeroXAccentBright,
                                 showDot = true
                             )
                         }
                         Text(
-                            text = "Diagnostics, network ping, aim & thermal control",
+                            text = "System health, ping checks, sensitivity tools, and power profiles",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary,
                             maxLines = 1,
@@ -198,7 +198,7 @@ fun ToolsHubScreen(
             }
 
             item {
-                SectionLabel(text = "Tactical Modules", accentColor = ZeroXAccentBright)
+                SectionLabel(text = "Utilities", accentColor = ZeroXAccentBright)
             }
 
             item {
@@ -293,7 +293,7 @@ fun ToolsHubScreen(
                 TacticalCardEntrance(delayMillis = 90) {
                     ToolLauncherCard(
                         title = if (isPremium) "Pro Active" else "ZeroX Pro",
-                        subtitle = if (isPremium) "Pro presets & themes active" else "Pro presets, themes & export",
+                        subtitle = if (isPremium) "Pro presets & themes active" else "Additional presets, themes, and report exports",
                         icon = Icons.Default.Stars,
                         accentColor = AmberWarning,
                         badge = if (isPremium) "PRO" else "UPGRADE",

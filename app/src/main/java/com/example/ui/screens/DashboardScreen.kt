@@ -305,7 +305,7 @@ fun DashboardScreen(
                                     text = when {
                                         isBenchmarking -> "Session Live · $formattedSessionTime"
                                         isNoHudSessionActive -> "No-HUD Session Active"
-                                        else -> "Unleash the Power"
+                                        else -> "Session & Device Control"
                                     },
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontSize = 10.5.sp,
@@ -506,7 +506,7 @@ fun DashboardScreen(
                                         modifier = Modifier.size(14.dp)
                                     )
                                     Text(
-                                        text = "COMMAND DECK",
+                                        text = "SESSION LAUNCHER",
                                         style = MaterialTheme.typography.labelSmall.copy(
                                             fontSize = 10.sp,
                                             letterSpacing = 1.0.sp
@@ -700,7 +700,7 @@ fun DashboardScreen(
                                                 selectedGameName,
                                                 autopilotState.activeProfile.displayName,
                                                 "PowerManager Thermal Telemetry",
-                                                "Gaming session started from ZeroX Boost."
+                                                "Session started from ZeroX Boost"
                                             )
                                         }
                                     },
@@ -801,7 +801,7 @@ fun DashboardScreen(
                                                 border = BorderStroke(1.dp, MetallicSilverBorder),
                                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = MetallicSilver)
                                             ) {
-                                                Text("HUD", fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp)
+                                                Text("Session HUD", fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp)
                                             }
                                             Button(
                                                 onClick = { onStopBenchmark(null, null) },
@@ -815,7 +815,7 @@ fun DashboardScreen(
                                             ) {
                                                 Icon(Icons.Default.Stop, contentDescription = null, tint = ZeroXAccentBright, modifier = Modifier.size(15.dp))
                                                 Spacer(modifier = Modifier.width(6.dp))
-                                                Text("Stop Session", color = ZeroXAccentBright, fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp, maxLines = 1)
+                                                Text("End Session", color = ZeroXAccentBright, fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp, maxLines = 1)
                                             }
                                         }
                                     }
@@ -953,7 +953,7 @@ fun DashboardScreen(
                                         text = when {
                                             isOverlayRunning -> "Active"
                                             hasOverlayPerm -> "Ready"
-                                            else -> "Setup Needed"
+                                            else -> "Permission Needed"
                                         },
                                         color = when {
                                             isOverlayRunning -> NeonGreen
@@ -1042,7 +1042,7 @@ fun DashboardScreen(
 
                         if (!lastOverlayError.isNullOrBlank()) {
                             GameBoostErrorBanner(
-                                title = "Sidebar Error",
+                                title = "Sidebar Unavailable",
                                 message = lastOverlayError.orEmpty(),
                                 isWarning = true,
                                 actionLabel = "Permissions",
@@ -1178,7 +1178,7 @@ fun DashboardScreen(
                 },
                 text = {
                     Text(
-                        text = "${sessionLaunchPrompt.gameTitle} is not installed. Start Global Gaming Mode instead?",
+                        text = "${sessionLaunchPrompt.gameTitle} is not installed on this device. Start Global Gaming Mode instead?",
                         color = TextSecondary,
                         fontSize = 12.5.sp,
                         lineHeight = 18.sp

@@ -404,4 +404,140 @@ class GamePreparationTest {
         // Unresolved in default Robolectric environment -> returns false gracefully without throwing
         assertFalse(GamePreparationManager.openDeveloperOptions(app))
     }
+
+    @Test
+    fun workloadOnlyAndUserModifiedPreparationClearsCleanlyOnStopSmartGamingSession() = runBlocking {
+        withTimeout(10_000L) {
+            GamePreparationManager.applyPreparation(
+                context = app,
+                database = db,
+                config = GamePreparationConfig(
+                    enableDnd = false,
+                    adjustBrightness = false,
+                    adjustScreenTimeout = false,
+                    reduceZeroXBackgroundWorkload = true
+                )
+            )
+            assertTrue(GamePreparationManager.isPreparationActive(app))
+            assertTrue(GamePreparationManager.isBackgroundWorkloadSuspended.value)
+
+            // Even without a Room SavedSystemState baseline, standalone restore clears preparation & workload flags
+            val workloadRestore = SessionRestorationCoordinator.endSessionStandalone(app, db)
+            assertTrue(workloadRestore.failedRetryable.isEmpty())
+            assertTrue(workloadRestore.permissionUnavailable.isEmpty())
+            assertFalse(GamePreparationManager.isPreparationActive(app))
+            assertFalse(GamePreparationManager.isBackgroundWorkloadSuspended.value)
+
+            // Now apply with a setting that the user manually overrides, then stop an active session
+            GamePreparationManager.applyPreparation(
+                context = app,
+                database = db,
+                config = GamePreparationConfig(
+                    enableDnd = false,
+                    adjustBrightness = false,
+                    adjustScreenTimeout = true,
+                    targetTimeoutMs = 300_000,
+                    reduceZeroXBackgroundWorkload = true
+                )
+            )
+            com.example.smartgaming.SmartGamingManager.startSmartGamingSession(
+                context = app,
+                profileType = ProfileType.BALANCED,
+                database = db,
+                onPermissionRequired = {}
+            )
+            Settings.System.putInt(app.contentResolver, Settings.System.SCREEN_OFF_TIMEOUT, 600_000)
+
+            val stopResult = com.example.smartgaming.SmartGamingManager.stopSmartGamingSession(app, db)
+            assertTrue(stopResult.skippedUserModified.contains("Screen Timeout"))
+            assertFalse(GamePreparationManager.isPreparationActive(app))
+            assertFalse(GamePreparationManager.isBackgroundWorkloadSuspended.value)
+        }
+    }
+
+    @Test
+    fun viewModelEndSessionBenchmarkStopAndPendingRecoveryClearGamePreparationState() {
+        val singletonDb = GameBoostDatabase.getDatabase(app)
+        runBlocking { singletonDb.deviceControlDao().clearSavedSystemState() }
+
+        val viewModel = com.example.viewmodel.GameBoostViewModel(app)
+        try {
+            fun waitUntil(timeoutMs: Long = 4_000L, predicate: () -> Boolean) {
+                val deadline = System.currentTimeMillis() + timeoutMs
+                while (System.currentTimeMillis() < deadline) {
+                    shadowOf(android.os.Looper.getMainLooper()).idle()
+                    if (predicate()) return
+                    Thread.sleep(20)
+                }
+                shadowOf(android.os.Looper.getMainLooper()).idle()
+                assertTrue("Condition was not met within ${timeoutMs}ms", predicate())
+            }
+
+            // 1. Apply preparation -> active & suspended -> endSession() clears both
+            viewModel.applyGamePreparation(app)
+            waitUntil {
+                viewModel.gamePreparationState.value.isActive &&
+                    viewModel.gamePreparationState.value.isBackgroundWorkloadSuspended &&
+                    !viewModel.gamePreparationState.value.isApplying
+            }
+            assertTrue(GamePreparationManager.isPreparationActive(app))
+
+            viewModel.endSession(app)
+            waitUntil {
+                !viewModel.isRestoringSession.value &&
+                    !GamePreparationManager.isPreparationActive(app) &&
+                    !viewModel.gamePreparationState.value.isActive
+            }
+            assertFalse(GamePreparationManager.isBackgroundWorkloadSuspended.value)
+            assertFalse(viewModel.gamePreparationState.value.isBackgroundWorkloadSuspended)
+
+            // 2. Apply preparation + benchmark session -> stopBenchmarkSession() clears both
+            viewModel.applyGamePreparation(app)
+            waitUntil {
+                viewModel.gamePreparationState.value.isActive &&
+                    viewModel.gamePreparationState.value.isBackgroundWorkloadSuspended &&
+                    !viewModel.gamePreparationState.value.isApplying
+            }
+            viewModel.startBenchmarkSession(
+                context = app,
+                label = "Prep Stop Test",
+                gameTitle = "Free Fire India"
+            )
+            assertTrue(viewModel.isBenchmarking.value)
+            viewModel.stopBenchmarkSession(app)
+            waitUntil {
+                !viewModel.isBenchmarking.value &&
+                    !viewModel.isRestoringSession.value &&
+                    !GamePreparationManager.isPreparationActive(app) &&
+                    !viewModel.gamePreparationState.value.isActive
+            }
+            assertFalse(GamePreparationManager.isBackgroundWorkloadSuspended.value)
+            assertFalse(viewModel.gamePreparationState.value.isBackgroundWorkloadSuspended)
+
+            // 3. Apply preparation -> simulate process death -> restorePendingRecovery() clears both
+            viewModel.applyGamePreparation(app)
+            waitUntil {
+                viewModel.gamePreparationState.value.isActive &&
+                    viewModel.gamePreparationState.value.isBackgroundWorkloadSuspended &&
+                    !viewModel.gamePreparationState.value.isApplying
+            }
+            SessionLifecycleMarker.simulateProcessRecreationForTesting()
+            viewModel.checkPendingRecoveryOnResume(app)
+            waitUntil { viewModel.pendingRecoveryState.value.hasUnfinishedBaseline }
+
+            viewModel.restorePendingRecovery(app)
+            waitUntil {
+                !viewModel.pendingRecoveryState.value.hasUnfinishedBaseline &&
+                    !viewModel.isRestoringSession.value &&
+                    !GamePreparationManager.isPreparationActive(app) &&
+                    !viewModel.gamePreparationState.value.isActive
+            }
+            assertFalse(GamePreparationManager.isBackgroundWorkloadSuspended.value)
+            assertFalse(viewModel.gamePreparationState.value.isBackgroundWorkloadSuspended)
+        } finally {
+            viewModel.pauseBenchmarkPolling()
+            runBlocking { singletonDb.deviceControlDao().clearSavedSystemState() }
+            shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
+    }
 }

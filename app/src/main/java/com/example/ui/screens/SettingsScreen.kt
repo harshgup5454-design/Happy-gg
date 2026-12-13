@@ -300,7 +300,7 @@ fun SettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Notifications", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
-                                Text("Status bar alerts", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                                Text("Session and reminder alerts", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                             }
                             TextButton(
                                 onClick = {
@@ -577,7 +577,7 @@ fun SettingsScreen(
 
                     Text(
                         text = if (entitlement.isPremium) {
-                            "Pro Light Banner Mode (Sponsored cards hidden) · ${adState.consentStatusMessage} · ${adState.sdkStatusMessage}"
+                            "Pro Active (Sponsored cards hidden) · ${adState.consentStatusMessage} · ${adState.sdkStatusMessage}"
                         } else {
                             "${adState.consentStatusMessage} · ${adState.sdkStatusMessage}"
                         },
@@ -611,7 +611,7 @@ fun SettingsScreen(
                                     }
                                 } else {
                                     privacyActionFeedback = if (adState.isPrivacyOptionsRequired) {
-                                        "Open from main activity."
+                                        "Open this option from the main Settings screen."
                                     } else {
                                         "Not required in your region."
                                     }
@@ -831,7 +831,7 @@ fun SettingsScreen(
                     SettingRow(
                         icon = Icons.Default.Security,
                         title = "Privacy",
-                        subtitle = "Local telemetry only, zero game tampering."
+                        subtitle = "Device telemetry stays local; ads/Pro use Google Mobile Ads, UMP & Play Billing."
                     )
                 }
             }
@@ -853,9 +853,9 @@ fun SettingsScreen(
             },
             text = {
                 Text(
-                    text = "• Hardware telemetry and profiles stay local on your device.\n" +
-                        "• Zero cross-app usage tracking.\n" +
-                        "• Idle ads use Google Mobile Ads & UMP consent; zero ads during sessions.",
+                    text = "• Hardware telemetry, game profiles, and session logs are stored locally on your device.\n" +
+                        "• ZeroX Boost does not inject game code or sell personal data.\n" +
+                        "• Optional ads use Google Mobile Ads SDK & UMP consent; Pro purchases use Google Play Billing. Active sessions and the floating HUD are always ad-free.",
                     color = TextSecondary,
                     fontSize = 12.5.sp,
                     lineHeight = 18.sp

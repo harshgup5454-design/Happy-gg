@@ -56,11 +56,22 @@ class CrosshairEdgeAndConnectionAlertTest {
         app = ApplicationProvider.getApplicationContext()
         OverlayPreferences.resetForTesting(app)
         ShadowSettings.setCanDrawOverlays(false)
+        GamingOverlayService.setAppForeground(false)
+        GamingOverlayService.setVerifiedForegroundPackage(null)
         GamingOverlayService.stopOverlay(app)
     }
 
     @After
     fun tearDown() {
+        val db = com.example.data.GameBoostDatabase.getDatabase(app)
+        kotlinx.coroutines.runBlocking {
+            if (com.example.smartgaming.SmartGamingManager.autopilotState.value.isSessionActive) {
+                com.example.smartgaming.SmartGamingManager.stopSmartGamingSession(app, db)
+            }
+            db.deviceControlDao().clearSavedSystemState()
+        }
+        GamingOverlayService.setAppForeground(false)
+        GamingOverlayService.setVerifiedForegroundPackage(null)
         OverlayPreferences.resetForTesting(app)
         ShadowSettings.setCanDrawOverlays(false)
         GamingOverlayService.stopOverlay(app)
@@ -233,6 +244,9 @@ class CrosshairEdgeAndConnectionAlertTest {
         }
 
         composeRule.waitForIdle()
+        // Crosshair and Edge Guard default OFF
+        assertFalse(OverlayPreferences.config.value.crosshairEnabled)
+        assertFalse(OverlayPreferences.config.value.edgeTouchGuardEnabled)
         composeRule.onNodeWithTag("inapp_crosshair_preview").assertDoesNotExist()
 
         composeRule.onNodeWithTag("overlay_sidebar_lazy_column")
@@ -241,6 +255,9 @@ class CrosshairEdgeAndConnectionAlertTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("overlay_crosshair_panel").assertIsDisplayed()
+        composeRule.onNodeWithTag("crosshair_fair_play_notice")
+            .performScrollTo()
+            .assertIsDisplayed()
         composeRule.onNodeWithTag("crosshair_overlay_permission_note")
             .performScrollTo()
             .assertIsDisplayed()
@@ -275,6 +292,15 @@ class CrosshairEdgeAndConnectionAlertTest {
 
         // When overlay service is not running, in-app preview canvas renders
         composeRule.onNodeWithTag("inapp_crosshair_preview").assertIsDisplayed()
+
+        // 1-tap Quick Disable inside panel turns both Edge Guard and Crosshair OFF cleanly
+        composeRule.onNodeWithTag("crosshair_edge_quick_disable_button")
+            .performScrollTo()
+            .performClick()
+        composeRule.waitForIdle()
+        assertFalse(OverlayPreferences.config.value.crosshairEnabled)
+        assertFalse(OverlayPreferences.config.value.edgeTouchGuardEnabled)
+        composeRule.onNodeWithTag("inapp_crosshair_preview").assertDoesNotExist()
     }
 
     @Test
@@ -320,7 +346,7 @@ class CrosshairEdgeAndConnectionAlertTest {
     }
 
     @Test
-    fun `GamingOverlayService attaches touch-passthrough crosshair and edge guard windows and cleans up on toggle off or destroy`() {
+    fun `GamingOverlayService scopes crosshair and edge guard to active verified game sessions and cleans up safely`() {
         ShadowSettings.setCanDrawOverlays(true)
         OverlayPreferences.update(app) {
             it.copy(
@@ -336,6 +362,53 @@ class CrosshairEdgeAndConnectionAlertTest {
         val service = controller.create().get()
 
         assertTrue(GamingOverlayService.isServiceRunning.value)
+        // Without an active selected game session or verified foreground, neither assist window attaches
+        assertFalse(service.hasCrosshairWindowForTesting())
+        assertFalse(service.hasEdgeGuardWindowsForTesting())
+
+        // Start a game session for Free Fire India, with ZeroX UI in background (foreground still uncertain)
+        val db = com.example.data.GameBoostDatabase.getDatabase(app)
+        com.example.smartgaming.SmartGamingManager.setTargetGame("Free Fire India", "com.dts.freefireth")
+        kotlinx.coroutines.runBlocking {
+            com.example.smartgaming.SmartGamingManager.startSmartGamingSession(
+                context = app,
+                profileType = com.example.data.ProfileType.BALANCED,
+                database = db,
+                onPermissionRequired = {}
+            )
+        }
+        GamingOverlayService.setAppForeground(false)
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+
+        // Uncertain foreground: touch-passthrough Crosshair shows for selected game session,
+        // while touch-consuming Edge Guard stays OFF until target game foreground is verified.
+        assertTrue(service.hasCrosshairWindowForTesting())
+        assertFalse(service.hasEdgeGuardWindowsForTesting())
+
+        // Launcher, Settings, SystemUI, ZeroX Boost, or unrelated apps must NEVER get Edge Guard
+        listOf(
+            "com.google.android.apps.nexuslauncher",
+            "com.miui.home",
+            "com.android.settings",
+            "com.android.systemui",
+            app.packageName,
+            "com.other.unrelated.app"
+        ).forEach { blockedOrWrongPkg ->
+            GamingOverlayService.setVerifiedForegroundPackage(blockedOrWrongPkg)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertFalse("Edge Guard must be inactive over $blockedOrWrongPkg", service.hasEdgeGuardWindowsForTesting())
+        }
+
+        // Returning to ZeroX UI disables both Crosshair and Edge Guard immediately
+        GamingOverlayService.setAppForeground(true)
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        assertFalse(service.hasCrosshairWindowForTesting())
+        assertFalse(service.hasEdgeGuardWindowsForTesting())
+
+        // Verified active target game outside ZeroX enables both Crosshair and Edge Guard
+        GamingOverlayService.setAppForeground(false)
+        GamingOverlayService.setVerifiedForegroundPackage("com.dts.freefireth")
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
         assertTrue(service.hasCrosshairWindowForTesting())
         assertTrue(service.hasEdgeGuardWindowsForTesting())
 
@@ -344,11 +417,17 @@ class CrosshairEdgeAndConnectionAlertTest {
         assertTrue((lp!!.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0)
         assertTrue((lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0)
 
-        // Disabling both removes assist windows while keeping sidebar service running
-        OverlayPreferences.update(app) {
-            it.copy(crosshairEnabled = false, edgeTouchGuardEnabled = false)
-        }
+        // Notification quick-disable action turns off both assist tools while keeping sidebar running
+        service.onStartCommand(
+            android.content.Intent(app, GamingOverlayService::class.java).apply {
+                action = GamingOverlayService.ACTION_DISABLE_ASSIST_TOOLS
+            },
+            0,
+            1
+        )
         org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        assertFalse(OverlayPreferences.config.value.crosshairEnabled)
+        assertFalse(OverlayPreferences.config.value.edgeTouchGuardEnabled)
         assertFalse(service.hasCrosshairWindowForTesting())
         assertFalse(service.hasEdgeGuardWindowsForTesting())
         assertTrue(GamingOverlayService.isServiceRunning.value)

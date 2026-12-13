@@ -52,7 +52,12 @@ object NetworkMonitor {
 
     private val networkHistory = mutableListOf<NetworkHistoryRecord>()
 
+    @androidx.annotation.VisibleForTesting
+    @Volatile
+    internal var getNetworkStatsCountForTesting: Int = 0
+
     fun getNetworkStats(context: Context): NetworkStats {
+        getNetworkStatsCountForTesting++
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         val network = cm?.activeNetwork
         val caps = cm?.getNetworkCapabilities(network)

@@ -110,7 +110,7 @@ class GamingCompanionController(
                         lastMotivationMessageIndex = it.lastMotivationMessageIndex
                     )
                 }
-                statusFeedback = "Gaming Companion enabled (Smart Reminder 7:00 PM & Daily Motivation 5:00 PM)."
+                statusFeedback = "Gaming Companion enabled (7:00 PM reminder, 5:00 PM check-in)."
             }
             PendingCompanionAction.ENABLE_REMINDER -> {
                 applySettingUpdate {
@@ -130,7 +130,7 @@ class GamingCompanionController(
                         ignoredStreakCount = 0
                     )
                 }
-                statusFeedback = "Daily Gaming Motivation enabled."
+                statusFeedback = "Daily Session Check-In enabled."
             }
             PendingCompanionAction.SEND_TEST -> {
                 val targetType = if (!settings.smartReminderEnabled && settings.dailyMotivationEnabled) {
@@ -197,7 +197,7 @@ class GamingCompanionController(
             val restored = GamingCompanionPreferences.restoreDefaults(context, keepOptIn = true)
             settings = restored
             GamingCompanionScheduler.syncAllSchedules(context, restored)
-            statusFeedback = "Default Gaming Companion schedule restored (7 PM reminder, 5 PM motivation, 10 PM–7 AM quiet hours)."
+            statusFeedback = "Default schedule restored (7 PM reminder, 5 PM check-in, 10 PM–7 AM quiet hours)."
         }
     }
 }
@@ -462,7 +462,7 @@ fun LazyListScope.gamingCompanionItems(controller: GamingCompanionController) {
                     }
                     AnimatedVisibility(visible = showFrequencyNotes) {
                         Text(
-                            text = "• Scheduled locally via WorkManager.\n" +
+                            text = "• Scheduled locally on this device.\n" +
                                 "• Paused during gaming sessions and spaced ${GamingCompanionSettings.MIN_SPACING_MINUTES}m apart.",
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
@@ -602,7 +602,7 @@ fun LazyListScope.gamingCompanionItems(controller: GamingCompanionController) {
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Daily Gaming Motivation",
+                        text = "Daily Session Check-In",
                         style = MaterialTheme.typography.titleSmall,
                         color = TextPrimary,
                         fontWeight = FontWeight.Bold
@@ -620,7 +620,7 @@ fun LazyListScope.gamingCompanionItems(controller: GamingCompanionController) {
                             controller.ensurePermissionThen(PendingCompanionAction.ENABLE_MOTIVATION)
                         } else {
                             controller.applySettingUpdate { it.copy(dailyMotivationEnabled = false) }
-                            controller.statusFeedback = "Daily Gaming Motivation turned off."
+                            controller.statusFeedback = "Daily Session Check-In turned off."
                         }
                     },
                     modifier = Modifier.testTag("companion_daily_motivation_switch"),
@@ -635,7 +635,7 @@ fun LazyListScope.gamingCompanionItems(controller: GamingCompanionController) {
             HorizontalDivider(color = SurfaceTitaniumBorder)
 
             Text(
-                text = "Motivation Time",
+                text = "Check-In Time",
                 style = MaterialTheme.typography.labelMedium,
                 color = TextSecondary
             )
@@ -653,7 +653,7 @@ fun LazyListScope.gamingCompanionItems(controller: GamingCompanionController) {
                             controller.applySettingUpdate {
                                 it.copy(dailyMotivationHour = h, dailyMotivationMinute = m)
                             }
-                            controller.statusFeedback = "Daily motivation time set to ${formatCompanionTime(h, m)}."
+                            controller.statusFeedback = "Daily check-in time set to ${formatCompanionTime(h, m)}."
                         },
                         label = { Text(formatCompanionTime(h, m), fontSize = 11.5.sp) },
                         modifier = Modifier
@@ -836,9 +836,9 @@ fun LazyListScope.gamingCompanionItems(controller: GamingCompanionController) {
             )
 
             CompanionNotificationPreviewCard(
-                channelBadge = "DAILY MOTIVATION",
+                channelBadge = "DAILY CHECK-IN",
                 accentColor = ZeroXAccentBright,
-                title = "Daily Gaming Motivation",
+                title = "Daily Session Check-In",
                 body = GamingCompanionMessages.getMotivationMessage(controller.previewMotivationIndex),
                 scheduledTimeLabel = formatCompanionTime(settings.dailyMotivationHour, settings.dailyMotivationMinute)
             )
@@ -931,8 +931,8 @@ fun GamingCompanionDialogs(controller: GamingCompanionController) {
                 Text(
                     text = "ZeroX Boost uses optional notifications only for:\n" +
                         "• Your chosen Smart Gaming Reminder time\n" +
-                        "• One daily motivational gaming message\n\n" +
-                        "Quiet hours (10 PM – 7 AM by default) and active gaming sessions are always respected, with a strict cap of 2 notifications per day. Tapping an alert opens ZeroX Boost without launching games.",
+                        "• One daily session check-in message\n\n" +
+                        "Quiet hours (10 PM – 7 AM by default) and active gaming sessions are always respected, with a cap of 2 notifications per day. Tapping an alert opens ZeroX Boost without launching games.",
                     color = TextSecondary,
                     fontSize = 12.5.sp,
                     lineHeight = 18.sp
@@ -979,7 +979,7 @@ fun GamingCompanionDialogs(controller: GamingCompanionController) {
             CompanionTimeEditTarget.REMINDER ->
                 Triple(settings.smartReminderHour, settings.smartReminderMinute, "Select Reminder Time")
             CompanionTimeEditTarget.MOTIVATION ->
-                Triple(settings.dailyMotivationHour, settings.dailyMotivationMinute, "Select Motivation Time")
+                Triple(settings.dailyMotivationHour, settings.dailyMotivationMinute, "Select Check-In Time")
             CompanionTimeEditTarget.QUIET_START ->
                 Triple(settings.quietStartHour, settings.quietStartMinute, "Quiet Hours Start")
             CompanionTimeEditTarget.QUIET_END ->

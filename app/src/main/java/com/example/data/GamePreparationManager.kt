@@ -558,23 +558,10 @@ object GamePreparationManager {
         val appContext = context.applicationContext
         val hasFailuresOrMissingPerms = result.failedRetryable.isNotEmpty() ||
             result.permissionUnavailable.isNotEmpty()
-        if (!hasFailuresOrMissingPerms && (result.clearedBaseline || !isPreparationActive(appContext))) {
-            setWorkloadSuspended(appContext, false)
-            setPreparationActive(appContext, false)
-        } else if (result.clearedBaseline) {
-            setWorkloadSuspended(appContext, false)
-            setPreparationActive(appContext, false)
-        } else if (isWorkloadSuspendedOnly(result)) {
+        if (!hasFailuresOrMissingPerms || result.clearedBaseline) {
             setWorkloadSuspended(appContext, false)
             setPreparationActive(appContext, false)
         }
-    }
-
-    private fun isWorkloadSuspendedOnly(result: RestoreResult): Boolean {
-        return result.permissionUnavailable.isEmpty() &&
-            result.failedRetryable.isEmpty() &&
-            result.restoredSettings.isEmpty() &&
-            result.skippedUserModified.isEmpty()
     }
 
     /**

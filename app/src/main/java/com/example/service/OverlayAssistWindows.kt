@@ -11,8 +11,13 @@ import kotlin.math.min
 /**
  * Lightweight, touch-passthrough Android View that draws the user's selected crosshair reticle
  * in the center of the display while the Floating Gaming Overlay service is running.
+ *
+ * Optimized for low-RAM devices: caches density and paint colors to avoid allocations in onDraw().
+ * Honest utility: Does not modify CPU clocks, GPU drivers, or claim to improve aim, FPS, or game performance.
  */
 internal class CrosshairOverlayView(context: Context) : View(context) {
+
+    private val density: Float = context.resources.displayMetrics.density
 
     var reticleStyle: String = "Cross"
         set(value) {
@@ -26,6 +31,7 @@ internal class CrosshairOverlayView(context: Context) : View(context) {
         set(value) {
             if (field != value) {
                 field = value
+                updateColorCache()
                 invalidate()
             }
         }
@@ -35,6 +41,7 @@ internal class CrosshairOverlayView(context: Context) : View(context) {
             val clamped = value.coerceIn(0.25f, 1.0f)
             if (field != clamped) {
                 field = clamped
+                updateColorCache()
                 invalidate()
             }
         }
@@ -53,18 +60,14 @@ internal class CrosshairOverlayView(context: Context) : View(context) {
         color = Color.BLACK
     }
 
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        val w = width.toFloat()
-        val h = height.toFloat()
-        if (w <= 0f || h <= 0f) return
+    private var cachedTintColor: Int = 0
+    private var cachedHaloAlpha: Int = 0
 
-        val density = resources.displayMetrics.density
-        val cx = w / 2f
-        val cy = h / 2f
-        val r = (min(w, h) / 2f) - (3f * density)
-        if (r <= 2f) return
+    init {
+        updateColorCache()
+    }
 
+    private fun updateColorCache() {
         val baseRgb = when (reticleColorName) {
             "Cyan" -> Color.rgb(6, 182, 212)
             "Green" -> Color.rgb(16, 185, 129)
@@ -72,15 +75,29 @@ internal class CrosshairOverlayView(context: Context) : View(context) {
             else -> Color.rgb(244, 63, 94)
         }
         val alphaInt = (reticleOpacity * 255f).toInt().coerceIn(40, 255)
-        val tintColor = Color.argb(alphaInt, Color.red(baseRgb), Color.green(baseRgb), Color.blue(baseRgb))
+        cachedTintColor = Color.argb(alphaInt, Color.red(baseRgb), Color.green(baseRgb), Color.blue(baseRgb))
+        cachedHaloAlpha = (0.45f * alphaInt).toInt().coerceIn(20, 140)
+
+        strokePaint.color = cachedTintColor
+        fillPaint.color = cachedTintColor
+        haloPaint.alpha = cachedHaloAlpha
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+
+        val cx = w / 2f
+        val cy = h / 2f
+        val r = (min(w, h) / 2f) - (3f * density)
+        if (r <= 2f) return
 
         val strokeW = (r * 0.14f).coerceIn(1.5f * density, 3f * density)
         val dotR = (r * 0.15f).coerceIn(1.8f * density, 3.5f * density)
 
-        strokePaint.color = tintColor
         strokePaint.strokeWidth = strokeW
-        fillPaint.color = tintColor
-        haloPaint.alpha = (0.45f * alphaInt).toInt().coerceIn(20, 140)
 
         when (reticleStyle) {
             "Dot" -> {
@@ -112,6 +129,9 @@ internal class CrosshairOverlayView(context: Context) : View(context) {
 /**
  * Slim touch-absorbing strip placed along outer bezel edges to reduce accidental palm/edge
  * mistouches during landscape or portrait play without blocking the center play area.
+ *
+ * Honest utility: Uses manual user activation without privileged Accessibility or UsageStats.
+ * Reuses Paint instances with zero onDraw allocations for low-RAM device efficiency.
  */
 internal class EdgeGuardStripView(
     context: Context,

@@ -54,7 +54,6 @@ import com.example.data.MembershipManager
 import com.example.data.OverlayConfig
 import com.example.data.OverlayPreferences
 import com.example.data.QuickBoostEngine
-import com.example.data.SystemSettingsLock
 import com.example.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -262,19 +261,12 @@ fun GamingSidebarContent(
                 onAdjustBrightness(clamped)
             } else {
                 quickBoostScope.launch {
-                    withContext(Dispatchers.IO) {
-                        val allowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
-                            Settings.System.canWrite(context)
-                        if (allowed) {
-                            SystemSettingsLock.mutex.withLock {
-                                DeviceControlEngine.setBrightness(
-                                    context = context,
-                                    mode = Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
-                                    level = clamped
-                                )
-                            }
-                        }
-                    }
+                    DeviceControlEngine.applyManualBrightnessAdjustment(
+                        context = context,
+                        database = com.example.data.GameBoostDatabase.getDatabase(context),
+                        mode = Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
+                        level = clamped
+                    )
                 }
             }
         }
@@ -779,7 +771,7 @@ fun GamingSidebarContent(
                                             letterSpacing = 1.1.sp
                                         )
                                         Text(
-                                            text = targetGameTitle.ifBlank { "Global Game Space" },
+                                            text = targetGameTitle.ifBlank { "Gaming Session" },
                                             color = TextSecondary,
                                             fontSize = 10.sp,
                                             maxLines = 1,
@@ -951,7 +943,7 @@ fun GamingSidebarContent(
                                     TacticalArcGauge(
                                         label = "TEMP",
                                         valueText = if (hasBatteryTemp) "${batteryTemp}°C" else "N/A",
-                                        subText = "OS: ${thermalStatus.take(9)}",
+                                        subText = "OS: ${thermalStatus.substringBefore(" (")}",
                                         progress = tempProgress,
                                         accentColor = tempTint,
                                         modifier = Modifier.weight(1f)
@@ -1004,10 +996,12 @@ fun GamingSidebarContent(
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Text(
-                                        text = "PROFILE • ${autopilotStatusLabel.take(18)}",
+                                        text = "PROFILE • $autopilotStatusLabel",
                                         color = TextSecondary,
                                         fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -1142,6 +1136,29 @@ fun GamingSidebarContent(
                                     accentColor = accentColor,
                                     onClick = { showCrosshairPanel = !showCrosshairPanel }
                                 )
+
+                                if (overlayConfig.edgeTouchGuardEnabled || overlayConfig.crosshairEnabled) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            applyOverlayConfigUpdate {
+                                                it.copy(edgeTouchGuardEnabled = false, crosshairEnabled = false)
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("overlay_quick_disable_edge_guard_button"),
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, ZeroXAccentBright.copy(alpha = 0.7f)),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ZeroXAccentBright)
+                                    ) {
+                                        Text(
+                                            text = "Turn Off Edge & Aim",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -1449,8 +1466,10 @@ fun CompactHudPill(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(text = "OS Thermal", color = MetallicSilverMuted, fontSize = 9.5.sp)
                 Text(
-                    text = thermalStatus.take(7),
+                    text = thermalStatus.substringBefore(" ("),
                     style = TelemetryMonoStyle.copy(fontSize = 10.sp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     color = if (thermalStatus.contains("Severe") || thermalStatus.contains("Critical")) ZeroXAccentBright else NeonGreen
                 )
             }

@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -34,10 +35,12 @@ import com.example.ui.theme.*
 @Composable
 fun DeviceControlScreen(
     capabilities: DeviceCapabilities,
+    capabilityProfile: DeviceCapabilityProfile?,
     controlState: SystemControlState,
     savedSystemState: SavedSystemStateEntity?,
     profileApplyMessage: String?,
     onRefreshCapabilities: (Context) -> Unit,
+    onProbeCapabilities: (Context) -> Unit,
     onApplyProfile: (Context, ProfileType, (String) -> Unit) -> Unit,
     onRestoreOriginals: (Context) -> Unit,
     onUpdateBrightness: (Context, Int, Int) -> Unit,
@@ -56,6 +59,7 @@ fun DeviceControlScreen(
 
     LaunchedEffect(Unit) {
         onRefreshCapabilities(context)
+        onProbeCapabilities(context)
     }
 
     LaunchedEffect(profileApplyMessage) {
@@ -88,7 +92,10 @@ fun DeviceControlScreen(
                             modifier = Modifier
                                 .size(48.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable { onRefreshCapabilities(context) }
+                                .clickable {
+                                    onRefreshCapabilities(context)
+                                    onProbeCapabilities(context)
+                                }
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(Icons.Default.Refresh, contentDescription = "Refresh Capabilities", tint = TextPrimary, modifier = Modifier.size(20.dp))
@@ -108,6 +115,14 @@ fun DeviceControlScreen(
                             Toast.makeText(context, "Could not launch OEM Gaming Space", Toast.LENGTH_SHORT).show()
                         }
                     }
+                )
+            }
+
+            // PHASE 4C: Deep Hardware & Device Capability Intelligence
+            item {
+                DeviceCapabilityIntelligenceCard(
+                    profile = capabilityProfile,
+                    onProbe = { onProbeCapabilities(context) }
                 )
             }
 
@@ -136,7 +151,7 @@ fun DeviceControlScreen(
                     )
 
                     Text(
-                        text = "Auto-saves baseline before applying.",
+                        text = "Saves your current settings before applying a profile.",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
@@ -403,7 +418,7 @@ fun DeviceCapabilitiesHeaderCard(
                 CapChip(
                     modifier = Modifier.weight(1f),
                     label = "OS Thermal",
-                    value = capabilities.thermalStatusDesc.take(10),
+                    value = capabilities.thermalStatusDesc.substringBefore(" ("),
                     tint = if (capabilities.thermalStatusCode >= 2) NeonRed else NeonGreen
                 )
                 CapChip(
@@ -445,7 +460,7 @@ fun DeviceCapabilitiesHeaderCard(
                             color = TextPrimary
                         )
                         Text(
-                            text = if (oem?.isAvailable == true) "Manufacturer gaming hub detected" else "Standard system APIs",
+                            text = if (oem?.isAvailable == true) "Manufacturer gaming hub detected" else "Using standard Android settings",
                             style = MaterialTheme.typography.labelSmall,
                             color = TextSecondary
                         )
@@ -486,7 +501,7 @@ fun CapChip(
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp), color = TextSecondary)
-            Text(value, style = TelemetryMonoStyle.copy(fontSize = 12.sp), color = tint, maxLines = 1)
+            Text(value, style = TelemetryMonoStyle.copy(fontSize = 12.sp), color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -910,7 +925,7 @@ fun DeveloperOptionsAssistantCard(
 
                 DevOptionGuideItem(
                     title = "Window & Animator Scale (0.5x)",
-                    explanation = "Snappier system UI transitions (does not boost game FPS).",
+                    explanation = "Speeds up system UI animations (does not affect game FPS).",
                     isRecommended = true
                 )
 
@@ -1011,10 +1026,179 @@ fun RestoreTransparencyCard(
             }
         } else {
             Text(
-                text = "No active profile. Baselines are saved automatically when a profile starts.",
+                text = "No active profile. Your original settings are saved automatically when a profile is applied.",
                 style = MaterialTheme.typography.bodySmall,
                 color = TextSecondary
             )
+        }
+    }
+}
+
+
+@Composable
+fun DeviceCapabilityIntelligenceCard(
+    profile: DeviceCapabilityProfile?,
+    onProbe: () -> Unit
+) {
+    val context = LocalContext.current
+    GameBoostSurfaceCard(
+        containerColor = SurfaceTitanium,
+        borderColor = SurfaceTitaniumBorder
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Memory, contentDescription = null, tint = ZeroXAccentBright, modifier = Modifier.size(20.dp))
+                Text("Device Capabilities", style = MaterialTheme.typography.titleSmall, color = TextPrimary)
+            }
+            if (profile != null) {
+                StatusPillBadge(
+                    text = profile.tier.displayName,
+                    color = when (profile.tier) {
+                        CapabilityTier.HIGH_PERFORMANCE -> NeonGreen
+                        CapabilityTier.BALANCED -> ZeroXAccentBright
+                        CapabilityTier.LOW_END -> NeonOrange
+                        CapabilityTier.UNKNOWN -> TextMuted
+                    },
+                    showDot = true
+                )
+            }
+        }
+
+        if (profile == null) {
+            Text("Checking device hardware...", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            PrimaryGradientButton(
+                text = "Check Hardware",
+                icon = Icons.Default.Search,
+                onClick = onProbe
+            )
+        } else {
+            Spacer(modifier = Modifier.height(6.dp))
+            SpecRow("SoC", "${profile.cpu.socManufacturer} ${profile.cpu.socModel} (${profile.cpu.availableProcessors} Cores)")
+            SpecRow("RAM", profile.ram.summary)
+            SpecRow("GPU Renderer", profile.gpu.glRenderer ?: "Not Available / Offscreen EGL")
+            SpecRow("Vulkan Level", profile.gpu.vulkanHardwareLevel)
+            SpecRow("Display", profile.display.summary)
+            SpecRow("Thermal API", profile.thermal.summary)
+            SpecRow("Confidence", "${profile.confidenceScore}% (${profile.classificationEvidence.size} signals)")
+
+            if (profile.oemGamingApps.any { it.isAvailable }) {
+                HorizontalDivider(color = SurfaceTitaniumBorder)
+                Text("Detected OEM Features", style = MaterialTheme.typography.labelMedium, color = ZeroXAccentSoft)
+                profile.oemGamingApps.filter { it.isAvailable }.forEach { oem ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(oem.name, style = MaterialTheme.typography.bodySmall, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                            Text(oem.packageName, style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val launched = OemGamingLauncher.launchOemTool(context, oem)
+                                if (!launched) {
+                                    Toast.makeText(context, OemGamingLauncher.getGuidanceForOem(oem), Toast.LENGTH_LONG).show()
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(28.dp)
+                        ) {
+                            Text("Launch", fontSize = 10.sp)
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = SurfaceTitaniumBorder)
+            var showOemGuidance by remember { mutableStateOf(false) }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { showOemGuidance = !showOemGuidance }
+                    .padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "Battery & Background Restrictions",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ZeroXAccentSoft
+                )
+                Icon(
+                    imageVector = if (showOemGuidance) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = null,
+                    tint = ZeroXAccentSoft,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            if (showOemGuidance) {
+                Surface(
+                    color = SurfaceTitanium.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, SurfaceTitaniumBorder),
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "Why background services may stop:",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            "On devices with 2–4 GB of RAM, strict manufacturer battery management may close background overlays. Allowing unrestricted battery usage helps keep the HUD running during games, though it can slightly increase standby drain.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                            fontSize = 11.sp
+                        )
+                        Text(
+                            "Xiaomi / Redmi / POCO devices:\n" +
+                            "• Set Battery Saver to 'No restrictions' in App Info.\n" +
+                            "• Enable 'Autostart' in Security app > Permissions.\n" +
+                            "• Allow 'Display pop-up windows while running in the background'.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                            fontSize = 10.5.sp
+                        )
+                        Text(
+                            "Samsung devices:\n" +
+                            "• Settings > Battery > Background usage limits > Add ZeroX Boost to 'Never sleeping apps'.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                            fontSize = 10.5.sp
+                        )
+                        Text(
+                            "Note: Keep system security features turned on. Background services can still be stopped by the system when memory is low.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextMuted,
+                            fontSize = 9.sp
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    try {
+                                        context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        })
+                                    } catch (_: Exception) {}
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Battery Saver Settings", fontSize = 10.sp)
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

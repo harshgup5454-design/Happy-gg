@@ -14,11 +14,24 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 
+@Volatile
+private var thermalOrLowMemorySuppressionActive: Boolean = false
+
+fun setThermalOrLowMemoryMotionSuppression(active: Boolean) {
+    thermalOrLowMemorySuppressionActive = active
+}
+
+fun isThermalOrLowMemoryMotionSuppressed(): Boolean = thermalOrLowMemorySuppressionActive
+
 /**
  * Evaluates Android system reduced-motion & battery saver settings so animations stay
- * respectful of user preferences and battery life.
+ * respectful of user preferences and battery life. Also respects thermal or low-memory
+ * suppression driven by AdaptivePolicyEngine.
  */
 fun isReducedMotionOrBatterySaverActive(context: Context): Boolean {
+    if (thermalOrLowMemorySuppressionActive) {
+        return true
+    }
     val animatorScaleDisabled = try {
         Settings.Global.getFloat(
             context.contentResolver,

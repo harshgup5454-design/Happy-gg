@@ -192,7 +192,8 @@ data class SessionReportEntity(
     val startTimeMs: Long = 0L,
     val endTimeMs: Long = 0L,
     val autopilotMode: String = "Manual",
-    val snapshotsJson: String = ""
+    val snapshotsJson: String = "",
+    val userReportedFps: Float? = null
 ) {
     fun toDomain(): BenchmarkSessionReport = BenchmarkSessionReport(
         id = id,
@@ -219,6 +220,7 @@ data class SessionReportEntity(
         measuredAvgFps = measuredAvgFps,
         measuredMinFps = measuredMinFps,
         measuredFrameTimeMs = measuredFrameTimeMs,
+        userReportedFps = userReportedFps,
         throttlingObserved = throttlingObserved,
         testNotes = testNotes,
         conclusion = conclusion,
@@ -247,6 +249,7 @@ data class SessionReportEntity(
             measuredAvgFps = report.measuredAvgFps,
             measuredMinFps = report.measuredMinFps,
             measuredFrameTimeMs = report.measuredFrameTimeMs,
+            userReportedFps = report.userReportedFps,
             throttlingObserved = report.throttlingObserved,
             testNotes = report.testNotes,
             conclusion = report.conclusion,
@@ -282,6 +285,9 @@ interface GameSpaceDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSessionReport(report: SessionReportEntity)
+
+    @Query("UPDATE session_reports SET userReportedFps = :userReportedFps WHERE id = :sessionId")
+    suspend fun updateUserReportedFps(sessionId: String, userReportedFps: Float?): Int
 
     @Query("DELETE FROM session_reports")
     suspend fun clearSessionReports()
@@ -588,6 +594,12 @@ val MIGRATION_5_6 = object : Migration(5, 6) {
     }
 }
 
+val MIGRATION_6_7 = object : Migration(6, 7) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `session_reports` ADD COLUMN `userReportedFps` REAL")
+    }
+}
+
 @Database(
     entities = [
         SensitivityProfileEntity::class,
@@ -600,8 +612,8 @@ val MIGRATION_5_6 = object : Migration(5, 6) {
         SavedSystemStateEntity::class,
         NetworkHistoryEntity::class
     ],
-    version = 6,
-    exportSchema = false
+    version = 7,
+    exportSchema = true
 )
 abstract class GameBoostDatabase : RoomDatabase() {
     abstract fun aimIntelligenceDao(): AimIntelligenceDao
@@ -620,7 +632,7 @@ abstract class GameBoostDatabase : RoomDatabase() {
                     GameBoostDatabase::class.java,
                     "gameboost_database"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .build()
                 INSTANCE = instance
                 instance

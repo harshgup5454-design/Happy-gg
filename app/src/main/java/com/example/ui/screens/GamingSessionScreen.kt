@@ -224,7 +224,7 @@ fun GamingSessionScreen(
                         VisualGaugeCard(
                             modifier = Modifier.weight(1f),
                             title = "OS Thermal",
-                            value = stats.powerManagerThermalStatus.take(10),
+                            value = stats.powerManagerThermalStatus.substringBefore(" ("),
                             subtitle = if (stats.thermalHeadroom >= 0f) "Headroom ${(stats.thermalHeadroom * 100).toInt()}%" else "PowerManager",
                             icon = Icons.Default.Thermostat,
                             accentColor = sevColor,
@@ -235,7 +235,7 @@ fun GamingSessionScreen(
                                 .weight(1f)
                                 .clip(RoundedCornerShape(14.dp))
                                 .clickable { onRefreshPing() },
-                            title = "Network (Tap)",
+                            title = "Ping (Tap)",
                             value = if (networkStats.pingMs < 0) "Test" else "${networkStats.pingMs} ms",
                             subtitle = if (networkStats.isConnected) "${networkStats.connectionType} • ±${networkStats.jitterMs}ms" else "Offline",
                             icon = Icons.Default.Wifi,
@@ -369,7 +369,7 @@ fun GamingSessionScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Optionally enter observed FPS from your OEM game overlay, or save hardware thermal telemetry directly.",
+                        text = "Enter the FPS you observed from an external overlay, or save thermal and battery metrics without FPS.",
                         color = TextSecondary,
                         fontSize = 12.sp
                     )

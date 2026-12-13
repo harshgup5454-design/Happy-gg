@@ -438,7 +438,7 @@ fun LandscapeLeftWing(
                     TacticalArcGauge(
                         label = "TEMP",
                         valueText = if (hasBatteryTemp) "${batteryTemp}°C" else "N/A",
-                        subText = thermalStatus.take(8),
+                        subText = thermalStatus.substringBefore(" ("),
                         progress = tempProgress,
                         accentColor = tempTint,
                         modifier = Modifier.weight(1f)
@@ -486,11 +486,13 @@ fun LandscapeLeftWing(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = autopilotStatusLabel.take(22),
+                        text = autopilotStatusLabel,
                         color = TextMuted,
                         fontSize = 8.5.sp,
                         fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.6.sp
+                        letterSpacing = 0.6.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -821,6 +823,30 @@ fun LandscapeRightWing(
                             accentColor = accentColor,
                             onClick = onToggleCrosshairPanel
                         )
+                        if ((overlayConfig.edgeTouchGuardEnabled || overlayConfig.crosshairEnabled) &&
+                            onUpdateOverlayConfig != null
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    onUpdateOverlayConfig {
+                                        it.copy(edgeTouchGuardEnabled = false, crosshairEnabled = false)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("overlay_quick_disable_edge_guard_button"),
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, ZeroXAccentBright.copy(alpha = 0.7f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = ZeroXAccentBright)
+                            ) {
+                                Text(
+                                    text = "Turn Off Edge & Aim",
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -963,10 +989,12 @@ fun LandscapeRightWing(
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Text(
-                                                text = if (!isUnlocked) "${accent.take(3)}★" else accent.take(4),
+                                                text = if (!isUnlocked) "$accent ★" else accent,
                                                 color = if (effectiveAccent == accent) accentColor else TextSecondary,
-                                                fontSize = 8.sp,
-                                                fontWeight = FontWeight.Bold
+                                                fontSize = 7.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                     }
