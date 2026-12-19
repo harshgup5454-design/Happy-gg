@@ -23,7 +23,8 @@ object AdaptivePolicyEngine {
         availableRamGb: Double = 4.0,
         isSessionActive: Boolean = true,
         isHudExpanded: Boolean = true,
-        isReducedMotionActive: Boolean = false
+        isReducedMotionActive: Boolean = false,
+        lowEndModeActive: Boolean = false
     ): AdaptivePolicy {
         val tier = capabilityProfile?.tier ?: CapabilityTier.UNKNOWN
         val hasLowMemoryPressure = isLowMemory || availableRamGb < 0.8
@@ -72,6 +73,12 @@ object AdaptivePolicyEngine {
             CapabilityTier.UNKNOWN -> true
         }
 
+        if (lowEndModeActive) {
+            pollInterval = maxOf(pollInterval, LowEndModeManager.LOW_END_POLL_INTERVAL_MS)
+            enableAnimations = false
+            reduceCadence = true
+        }
+
         // Thermal stress strictly overrides performance-tier preferences
         when (thermalSeverity) {
             ProtectionSeverity.CRITICAL -> {
@@ -111,17 +118,18 @@ object AdaptivePolicyEngine {
         val suspendWhenCollapsed = !isHudExpanded
 
         // Sync with MotionPolicy so app-wide UI suppresses decorative infinite animations
-        val shouldSuppressAppWideMotion = !enableAnimations && (hasThermalPressure || hasLowMemoryPressure)
+        val shouldSuppressAppWideMotion = !enableAnimations && (hasThermalPressure || hasLowMemoryPressure || lowEndModeActive)
         setThermalOrLowMemoryMotionSuppression(shouldSuppressAppWideMotion)
 
         val summary = String.format(
             Locale.US,
-            "Tier: %s • Poll: %ds • Anims: %s • Thermal: %s • LowMem: %s • Suspended: %s",
+            "Tier: %s • Poll: %ds • Anims: %s • Thermal: %s • LowMem: %s • LowEndMode: %s • Suspended: %s",
             tier.name,
             pollInterval / 1000,
             if (enableAnimations) "ON" else "OFF",
             thermalSeverity.name,
             if (hasLowMemoryPressure) "YES" else "NO",
+            if (lowEndModeActive) "ON" else "OFF",
             if (suspendWhenCollapsed) "YES" else "NO"
         )
 

@@ -77,6 +77,7 @@ fun GamingSessionScreen(
     var showFinishDialog by remember { mutableStateOf(false) }
     var inputAvgFps by remember { mutableStateOf("") }
     var inputMinFps by remember { mutableStateOf("") }
+    var fpsValidationError by remember { mutableStateOf<String?>(null) }
 
     val formattedTime = remember(benchmarkSeconds) {
         String.format(Locale.US, "%02d:%02d", benchmarkSeconds / 60, benchmarkSeconds % 60)
@@ -112,14 +113,23 @@ fun GamingSessionScreen(
                 )
             }
 
+            item {
+                ZeroXMascotGuidanceCard(
+                    screenKey = ZeroXGuidanceTips.KEY_SESSION,
+                    title = "Focus Mode Active",
+                    message = "Watch real session time, temperature, and battery drain without cluttering your screen.",
+                    accentColor = if (isBenchmarking) ZeroXEmeraldBright else ZeroXCyan
+                )
+            }
+
             // Hero Timer & Session Status
             item {
                 GameBoostHeroCard(
-                    accentStart = if (isBenchmarking) NeonGreen else ZeroXAccentBright,
-                    accentEnd = if (isBenchmarking) ZeroXAccent else MetallicSilver,
-                    backgroundResId = R.drawable.img_gaming_arena_banner,
+                    accentStart = if (isBenchmarking) ZeroXEmeraldBright else ZeroXCyan,
+                    accentEnd = if (isBenchmarking) ZeroXCyan else ZeroXBlue,
+                    backgroundResId = ZeroXArtworkRegistry.BATTLE_CYAN,
                     rightAlignedArtwork = true,
-                    artworkAspectRatio = 16f / 9f
+                    artworkAspectRatio = 1f
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -362,42 +372,79 @@ fun GamingSessionScreen(
 
     if (showFinishDialog) {
         AlertDialog(
-            onDismissRequest = { showFinishDialog = false },
+            onDismissRequest = {
+                showFinishDialog = false
+                fpsValidationError = null
+            },
             containerColor = SurfaceTitaniumElevated,
             shape = RoundedCornerShape(20.dp),
             title = { Text("Finish Gaming Session", color = TextPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Enter the FPS you observed from an external overlay, or save thermal and battery metrics without FPS.",
+                        text = "Optional: log the FPS you observed from Game Turbo or an external overlay as User-Reported FPS (separate from device telemetry).",
                         color = TextSecondary,
                         fontSize = 12.sp
                     )
                     OutlinedTextField(
                         value = inputAvgFps,
-                        onValueChange = { inputAvgFps = it },
-                        label = { Text("Observed Avg FPS (Optional)", fontSize = 11.sp) },
+                        onValueChange = {
+                            inputAvgFps = it
+                            fpsValidationError = null
+                        },
+                        label = { Text("User-Reported FPS (Optional, 1–240)", fontSize = 11.sp) },
+                        isError = fpsValidationError != null,
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("session_finish_user_fps_input")
                     )
                     OutlinedTextField(
                         value = inputMinFps,
-                        onValueChange = { inputMinFps = it },
-                        label = { Text("Observed 1% Low FPS (Optional)", fontSize = 11.sp) },
+                        onValueChange = {
+                            inputMinFps = it
+                            fpsValidationError = null
+                        },
+                        label = { Text("Observed 1% Low Note (Optional, 1–240)", fontSize = 11.sp) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    if (fpsValidationError != null) {
+                        Text(
+                            text = fpsValidationError!!,
+                            color = NeonRed,
+                            fontSize = 11.sp,
+                            modifier = Modifier.testTag("session_finish_fps_error")
+                        )
+                    }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
+                        val avgRes = if (inputAvgFps.isBlank()) null else ManualFpsValidator.validateInput(inputAvgFps)
+                        val minRes = if (inputMinFps.isBlank()) null else ManualFpsValidator.validateInput(inputMinFps)
+                        if (avgRes is ManualFpsValidationResult.Invalid) {
+                            fpsValidationError = avgRes.errorMessage
+                            return@Button
+                        }
+                        if (minRes is ManualFpsValidationResult.Invalid) {
+                            fpsValidationError = minRes.errorMessage
+                            return@Button
+                        }
+                        val validAvg = (avgRes as? ManualFpsValidationResult.Valid)?.fps
+                        val validMin = (minRes as? ManualFpsValidationResult.Valid)?.fps
                         showFinishDialog = false
-                        onStopAndSaveSession(inputAvgFps.toFloatOrNull(), inputMinFps.toFloatOrNull())
+                        fpsValidationError = null
+                        onStopAndSaveSession(validAvg, validMin)
+                        inputAvgFps = ""
+                        inputMinFps = ""
                         onBackClick()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = ZeroXAccent),
-                    modifier = Modifier.heightIn(min = 48.dp)
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("session_finish_save_button")
                 ) {
                     Text("Save Session", color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
@@ -406,10 +453,15 @@ fun GamingSessionScreen(
                 TextButton(
                     onClick = {
                         showFinishDialog = false
+                        fpsValidationError = null
                         onStopAndSaveSession(null, null)
+                        inputAvgFps = ""
+                        inputMinFps = ""
                         onBackClick()
                     },
-                    modifier = Modifier.heightIn(min = 48.dp)
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("session_finish_skip_fps_button")
                 ) {
                     Text("Save Telemetry Only", color = TextSecondary)
                 }

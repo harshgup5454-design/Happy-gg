@@ -9,6 +9,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
+import androidx.annotation.VisibleForTesting
 import kotlin.math.abs
 
 data class NetworkStats(
@@ -331,7 +332,18 @@ object NetworkMonitor {
         if (networkHistory.size > 30) networkHistory.removeAt(networkHistory.size - 1)
     }
 
-    suspend fun measurePingStability(): NetworkBurstResult = measureAdvancedDiagnostics()
+    @VisibleForTesting
+    internal var pingStabilityOverrideForTesting: NetworkBurstResult? = null
+
+    fun resetForTesting() {
+        pingStabilityOverrideForTesting = null
+        networkHistory.clear()
+    }
+
+    suspend fun measurePingStability(): NetworkBurstResult {
+        pingStabilityOverrideForTesting?.let { return it }
+        return measureAdvancedDiagnostics()
+    }
 }
 
 data class NetworkBurstResult(

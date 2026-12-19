@@ -21,6 +21,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -54,6 +55,7 @@ import com.example.data.GameProfile
 import com.example.data.GameSpaceManager
 import com.example.data.NetworkStats
 import com.example.data.ProfileType
+import com.example.data.ZeroXWorkloadCounters
 import com.example.ui.theme.*
 
 /**
@@ -69,6 +71,12 @@ fun ZeroXHomeHeroSection(
     modifier: Modifier = Modifier
 ) {
     val reducedMotion = rememberReducedMotionEnabled()
+    val suppressHeavyGraphics = rememberSuppressHeavyGraphics()
+    LaunchedEffect(suppressHeavyGraphics) {
+        if (suppressHeavyGraphics) {
+            ZeroXWorkloadCounters.lowEndBackdropBitmapsSkipped.incrementAndGet()
+        }
+    }
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val ctaScale by animateFloatAsState(
@@ -102,18 +110,20 @@ fun ZeroXHomeHeroSection(
     ) {
         // Right-aligned esports hero artwork blended cleanly into midnight black
         // Wrapped in matchParentSize() so the drawable's intrinsic size never inflates hero height.
-        Box(modifier = Modifier.matchParentSize()) {
-            Image(
-                painter = painterResource(id = R.drawable.img_esports_player_bg),
-                contentDescription = "ZeroX Boost gaming hero",
-                contentScale = ContentScale.Crop,
-                alignment = Alignment.TopCenter,
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .fillMaxHeight()
-                    .fillMaxWidth(0.66f)
-                    .alpha(0.92f)
-            )
+        if (!suppressHeavyGraphics) {
+            Box(modifier = Modifier.matchParentSize()) {
+                Image(
+                    painter = painterResource(id = R.drawable.img_esports_player_bg),
+                    contentDescription = "ZeroX Boost gaming hero",
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.TopCenter,
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight()
+                        .fillMaxWidth(0.66f)
+                        .alpha(0.92f)
+                )
+            }
         }
 
         // Smooth horizontal and bottom gradient scrims so left typography stays razor-sharp
@@ -263,19 +273,21 @@ fun ZeroXShortcutDockCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("dashboard_shortcut_dock"),
-        shape = RoundedCornerShape(18.dp),
-        color = SurfaceTitanium,
-        border = BorderStroke(1.dp, SurfaceTitaniumBorder)
+        shape = RoundedCornerShape(20.dp),
+        color = Color(0xFF101521),
+        tonalElevation = 1.dp,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.09f))
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 4.dp, horizontal = 4.dp),
+                .padding(vertical = 6.dp, horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             ShortcutDockItem(
-                label = "Game Space",
-                icon = Icons.Default.RocketLaunch,
+                label = "Games",
+                icon = Icons.Default.SportsEsports,
+                accentColor = ZeroXCyan,
                 onClick = onGameSpaceClick,
                 modifier = Modifier
                     .weight(1f)
@@ -283,8 +295,9 @@ fun ZeroXShortcutDockCard(
             )
             ShortcutDockDivider()
             ShortcutDockItem(
-                label = "Boost Center",
-                icon = Icons.Default.Memory,
+                label = "Boost",
+                icon = Icons.Default.FlashOn,
+                accentColor = ZeroXVioletBright,
                 onClick = onBoostCenterClick,
                 modifier = Modifier
                     .weight(1f)
@@ -294,6 +307,7 @@ fun ZeroXShortcutDockCard(
             ShortcutDockItem(
                 label = "Insights",
                 icon = Icons.Default.BarChart,
+                accentColor = ZeroXEmeraldBright,
                 onClick = onInsightsClick,
                 modifier = Modifier
                     .weight(1f)
@@ -302,7 +316,8 @@ fun ZeroXShortcutDockCard(
             ShortcutDockDivider()
             ShortcutDockItem(
                 label = "HUD",
-                icon = Icons.Default.SportsEsports,
+                icon = Icons.Default.Layers,
+                accentColor = ZeroXAccentBright,
                 badgeText = if (isHudRunning) "ON" else null,
                 onClick = onHudClick,
                 modifier = Modifier
@@ -319,7 +334,7 @@ private fun ShortcutDockDivider() {
         modifier = Modifier
             .width(1.dp)
             .height(34.dp)
-            .background(SurfaceTitaniumBorder.copy(alpha = 0.70f))
+            .background(SurfaceTitaniumBorder.copy(alpha = 0.55f))
     )
 }
 
@@ -327,13 +342,14 @@ private fun ShortcutDockDivider() {
 private fun ShortcutDockItem(
     label: String,
     icon: ImageVector,
+    accentColor: Color = ZeroXCyan,
     badgeText: String? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Box(
         modifier = modifier
-            .heightIn(min = 50.dp)
+            .heightIn(min = 54.dp)
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .semantics(mergeDescendants = true) {}
@@ -342,26 +358,42 @@ private fun ShortcutDockItem(
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Box(contentAlignment = Alignment.TopEnd) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = label,
-                    tint = MetallicSilver,
+                Box(
                     modifier = Modifier
-                        .padding(horizontal = 8.dp, vertical = 2.dp)
-                        .size(22.dp)
-                )
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(Color(0xFF070B14))
+                        .padding(bottom = 2.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    accentColor.copy(alpha = 0.24f),
+                                    Color(0xFF161E30)
+                                )
+                            )
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = label,
+                        tint = accentColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
                 if (!badgeText.isNullOrBlank()) {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = ZeroXAccent,
-                        modifier = Modifier.offset(x = 6.dp, y = (-3).dp)
+                        color = ZeroXEmerald,
+                        modifier = Modifier.offset(x = 7.dp, y = (-4).dp)
                     ) {
                         Text(
                             text = badgeText,
-                            color = Color.White,
+                            color = Color(0xFF041410),
                             fontSize = 8.sp,
                             fontWeight = FontWeight.ExtraBold,
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
@@ -371,9 +403,9 @@ private fun ShortcutDockItem(
             }
             Text(
                 text = label,
-                color = MetallicSilver,
+                color = TextPrimary,
                 fontSize = 10.5.sp,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center
@@ -525,112 +557,83 @@ fun ZeroXMyGamesSection(
                 }
             }
         } else {
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(end = 4.dp)
+            val rows = libraryGames.take(8).chunked(2)
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(libraryGames.take(8), key = { it.id }) { game ->
-                    val iconBitmap: ImageBitmap? = remember(game.packageName) {
-                        GameSpaceManager.getAppIcon(context, game.packageName)
-                    }
-                    Surface(
-                        modifier = Modifier
-                            .size(width = 100.dp, height = 100.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable { onLaunchGame(game) }
-                            .testTag("dashboard_game_card_${game.id}"),
-                        shape = RoundedCornerShape(16.dp),
-                        color = SurfaceTitaniumElevated,
-                        border = BorderStroke(
-                            1.dp,
-                            if (game.isFavorite) ZeroXAccentBright.copy(alpha = 0.48f) else SurfaceTitaniumBorder
-                        )
+                rows.forEach { rowGames ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Box(modifier = Modifier.fillMaxSize()) {
-                            if (iconBitmap != null) {
-                                Image(
-                                    bitmap = iconBitmap,
-                                    contentDescription = game.name,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
+                        rowGames.forEach { game ->
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { onLaunchGame(game) }
+                                    .testTag("dashboard_game_card_${game.id}"),
+                                shape = RoundedCornerShape(16.dp),
+                                color = Color(0xFF0C1426),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (game.isFavorite) ZeroXAmber.copy(alpha = 0.65f) else SurfaceTitaniumBorderBright.copy(alpha = 0.65f)
                                 )
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .background(
-                                            Brush.linearGradient(
-                                                colors = listOf(SurfaceTitaniumElevated, CanvasMidnightDeep)
-                                            )
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.SportsEsports,
-                                        contentDescription = game.name,
-                                        tint = MetallicSilver,
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    ZeroXGameArtworkBox(
+                                        name = game.name,
+                                        packageName = game.packageName,
+                                        cornerRadius = 0,
                                         modifier = Modifier
-                                            .padding(bottom = 14.dp)
-                                            .size(34.dp)
+                                            .fillMaxWidth()
+                                            .height(94.dp)
+                                    )
+                                    Text(
+                                        text = game.name,
+                                        color = TextPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                                     )
                                 }
                             }
-
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .fillMaxWidth()
-                                    .background(
-                                        Brush.verticalGradient(
-                                            colors = listOf(Color.Transparent, CanvasMidnight.copy(alpha = 0.94f))
-                                        )
-                                    )
-                                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = game.name,
-                                    color = TextPrimary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
                         }
-                    }
-                }
-
-                item(key = "add_game_tile") {
-                    Surface(
-                        modifier = Modifier
-                            .size(width = 100.dp, height = 100.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable(onClick = onNavigateToGamingSpace)
-                            .testTag("dashboard_add_game_card"),
-                        shape = RoundedCornerShape(16.dp),
-                        color = SurfaceTitanium,
-                        border = BorderStroke(1.dp, SurfaceTitaniumBorderBright.copy(alpha = 0.70f))
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxSize(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Add,
-                                contentDescription = "Add Game",
-                                tint = MetallicSilver,
-                                modifier = Modifier.size(28.dp)
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "Add Game",
-                                color = MetallicSilver,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium
-                            )
+                        if (rowGames.size == 1) {
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(126.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable(onClick = onNavigateToGamingSpace)
+                                    .testTag("dashboard_add_game_card"),
+                                shape = RoundedCornerShape(16.dp),
+                                color = Color(0xFF0C1426),
+                                border = BorderStroke(1.dp, ZeroXCyan.copy(alpha = 0.45f))
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxSize(),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = "Add Game",
+                                        tint = ZeroXCyan,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = "Add Game",
+                                        color = TextPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -654,14 +657,31 @@ fun ZeroXTelemetryAndModeRow(
 ) {
     val hasTemp = stats.batteryTemperatureC > 0f
     val tempColor = when {
-        !hasTemp -> MetallicSilverMuted
-        stats.batteryTemperatureC >= 39.5f -> ZeroXAccentBright
-        else -> MetallicSilver
+        !hasTemp -> TextMuted
+        stats.batteryTemperatureC >= 41.0f -> ZeroXAccentBright
+        stats.batteryTemperatureC >= 38.0f -> ZeroXAmberBright
+        else -> ZeroXCyan
+    }
+    val batteryColor = when {
+        stats.batteryLevelPercent < 20 -> ZeroXAccentBright
+        stats.batteryLevelPercent < 40 -> ZeroXAmberBright
+        else -> ZeroXEmeraldBright
+    }
+    val pingColor = when {
+        !networkStats.isConnected -> ZeroXAccentBright
+        networkStats.pingMs < 0 -> ZeroXSkyBlue
+        networkStats.pingMs > 120 -> ZeroXAmberBright
+        else -> ZeroXSkyBlue
     }
     val modeLabel = when (activeProfile) {
         ProfileType.SMOOTHNESS_FOCUS -> "Stability"
         ProfileType.BALANCED -> "Balanced"
-        ProfileType.BATTERY_FRIENDLY -> "Battery"
+        ProfileType.BATTERY_FRIENDLY -> "Eco Play"
+    }
+    val modeAccent = when (activeProfile) {
+        ProfileType.SMOOTHNESS_FOCUS -> ZeroXAccentBright
+        ProfileType.BALANCED -> ZeroXVioletBright
+        ProfileType.BATTERY_FRIENDLY -> ZeroXEmeraldBright
     }
 
     Row(
@@ -669,50 +689,51 @@ fun ZeroXTelemetryAndModeRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Battery / Temp / Ping strip
+        // Device Intelligence strip: Battery / Thermal / Ping with real measured values
         Surface(
             modifier = Modifier
-                .weight(1.42f)
-                .heightIn(min = 56.dp)
+                .weight(1.52f)
+                .heightIn(min = 64.dp)
                 .testTag("dashboard_protection_card"),
-            shape = RoundedCornerShape(14.dp),
-            color = SurfaceTitanium,
-            border = BorderStroke(1.dp, SurfaceTitaniumBorder)
+            shape = RoundedCornerShape(18.dp),
+            color = Color(0xFF101521),
+            tonalElevation = 1.dp,
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.09f))
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TelemetryInlineItem(
                     icon = if (stats.isCharging) Icons.Default.BatteryChargingFull else Icons.Default.BatteryStd,
-                    iconTint = if (stats.batteryLevelPercent < 20) ZeroXAccentBright else NeonGreen,
+                    iconTint = batteryColor,
                     value = "${stats.batteryLevelPercent}%",
-                    label = "Battery",
+                    label = if (stats.isCharging) "Charging" else "Battery",
                     accessibilityLabel = "Measured battery ${stats.batteryLevelPercent} percent${if (stats.isCharging) ", charging" else ""}",
                     modifier = Modifier.weight(1f)
                 )
                 Box(
                     modifier = Modifier
                         .width(1.dp)
-                        .height(28.dp)
-                        .background(SurfaceTitaniumBorder)
+                        .height(34.dp)
+                        .background(SurfaceTitaniumBorder.copy(alpha = 0.65f))
                 )
                 TelemetryInlineItem(
                     icon = Icons.Default.Thermostat,
                     iconTint = tempColor,
                     value = if (hasTemp) "${stats.batteryTemperatureC.toInt()}°C" else "N/A",
-                    label = "Temp",
+                    label = "Thermal",
                     accessibilityLabel = if (hasTemp) "Measured battery temperature ${stats.batteryTemperatureC.toInt()} degrees Celsius" else "Battery temperature unavailable",
                     modifier = Modifier.weight(1f)
                 )
                 Box(
                     modifier = Modifier
                         .width(1.dp)
-                        .height(28.dp)
-                        .background(SurfaceTitaniumBorder)
+                        .height(34.dp)
+                        .background(SurfaceTitaniumBorder.copy(alpha = 0.65f))
                 )
                 val pingA11y = when {
                     !networkStats.isConnected -> "Network offline. Tap to open network tools"
@@ -721,64 +742,77 @@ fun ZeroXTelemetryAndModeRow(
                 }
                 TelemetryInlineItem(
                     icon = Icons.Default.Wifi,
-                    iconTint = if (!networkStats.isConnected) ZeroXAccentBright else NeonGreen,
+                    iconTint = pingColor,
                     value = if (!networkStats.isConnected) "Off" else if (networkStats.pingMs < 0) "Test" else "${networkStats.pingMs}ms",
                     label = "Ping",
                     accessibilityLabel = pingA11y,
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable(onClick = onNetworkClick)
                         .testTag("dashboard_telemetry_ping_action")
                 )
             }
         }
 
-        // Gaming Mode selector card with subtle crimson border highlight
+        // Gaming Mode selector card
         Surface(
             modifier = Modifier
-                .weight(0.95f)
-                .heightIn(min = 56.dp)
+                .weight(0.98f)
+                .heightIn(min = 64.dp)
                 .clip(RoundedCornerShape(16.dp))
                 .clickable(onClick = onGamingModeClick)
                 .testTag("dashboard_gaming_mode_card"),
-            shape = RoundedCornerShape(14.dp),
-            color = SurfaceTitaniumElevated,
-            border = BorderStroke(1.dp, ZeroXAccent.copy(alpha = 0.48f))
+            shape = RoundedCornerShape(16.dp),
+            color = Color(0xFF10172B),
+            border = BorderStroke(1.dp, modeAccent.copy(alpha = 0.62f))
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(modeAccent.copy(alpha = 0.16f), Color.Transparent)
+                        )
+                    )
+                    .padding(horizontal = 10.dp, vertical = 9.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.GpsFixed,
-                        contentDescription = "Gaming Mode",
-                        tint = MetallicSilver,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(9.dp),
+                        color = modeAccent.copy(alpha = 0.20f),
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = "Gaming Mode",
+                                tint = modeAccent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                         Text(
-                            text = "Gaming Mode",
-                            color = MetallicSilverMuted,
-                            fontSize = 9.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            text = "MODE",
+                            color = TextMuted,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.6.sp,
+                            maxLines = 1
                         )
                         Text(
                             text = modeLabel,
-                            color = ZeroXAccentBright,
+                            color = modeAccent,
                             fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontStyle = FontStyle.Italic,
+                            fontWeight = FontWeight.ExtraBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -787,7 +821,7 @@ fun ZeroXTelemetryAndModeRow(
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowForwardIos,
                     contentDescription = null,
-                    tint = MetallicSilverMuted,
+                    tint = modeAccent.copy(alpha = 0.85f),
                     modifier = Modifier.size(11.dp)
                 )
             }
@@ -813,29 +847,25 @@ private fun TelemetryInlineItem(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = iconTint,
-                modifier = Modifier.size(13.dp)
-            )
-            Text(
-                text = value,
-                style = TelemetryMonoStyle.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Bold),
-                color = TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(15.dp)
+        )
         Spacer(modifier = Modifier.height(2.dp))
         Text(
+            text = value,
+            style = TelemetryMonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
+            color = TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
             text = label,
-            color = MetallicSilverMuted,
+            color = TextMuted,
             fontSize = 9.5.sp,
+            fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -867,11 +897,11 @@ fun ZeroXPremiumBottomBar(
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = CanvasMidnightDeep,
-        shadowElevation = 12.dp
+        color = Color(0xFF080E1C),
+        shadowElevation = 14.dp
     ) {
         Column(modifier = Modifier.navigationBarsPadding()) {
-            // Subtle crimson-to-silver top accent hairline
+            // Machined dark-titanium hairline with subtle crimson center warmth (no rainbow glow)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -879,11 +909,11 @@ fun ZeroXPremiumBottomBar(
                     .background(
                         Brush.horizontalGradient(
                             colors = listOf(
-                                ZeroXAccent.copy(alpha = 0.50f),
-                                SurfaceTitaniumBorder,
-                                ZeroXAccentBright.copy(alpha = 0.90f),
-                                SurfaceTitaniumBorder,
-                                ZeroXAccent.copy(alpha = 0.50f)
+                                Color.White.copy(alpha = 0.04f),
+                                Color.White.copy(alpha = 0.14f),
+                                ZeroXLaunchTop.copy(alpha = 0.45f),
+                                Color.White.copy(alpha = 0.14f),
+                                Color.White.copy(alpha = 0.04f)
                             )
                         )
                     )
@@ -892,7 +922,7 @@ fun ZeroXPremiumBottomBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(68.dp)
+                    .height(70.dp)
                     .padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceEvenly
@@ -901,60 +931,60 @@ fun ZeroXPremiumBottomBar(
                     PremiumNavTabSlot(
                         item = item,
                         isSelected = currentRoute == item.route,
+                        activeColor = if (item.route.contains("game", ignoreCase = true)) ZeroXCyan else ZeroXLaunchTop,
                         onClick = { onSelectRoute(item.route) },
                         modifier = Modifier.weight(1f)
                     )
                 }
 
-                // Centered elevated circular ZX emblem (Boost Center / Tools)
+                // Centered physically shaded circular ZX medallion (Tools / Boost Center)
                 Box(
                     modifier = Modifier
-                        .weight(1.05f)
+                        .weight(1.06f)
                         .fillMaxHeight(),
                     contentAlignment = Alignment.Center
                 ) {
-                    Surface(
+                    Box(
                         modifier = Modifier
                             .size(54.dp)
-                            .drawBehind {
-                                drawCircle(
-                                    brush = Brush.radialGradient(
-                                        colors = listOf(
-                                            ZeroXAccent.copy(alpha = if (isCenterSelected) 0.42f else 0.24f),
-                                            Color.Transparent
-                                        ),
-                                        radius = size.minDimension * 0.72f
-                                    ),
-                                    radius = size.minDimension * 0.72f
-                                )
-                            }
                             .clip(CircleShape)
+                            .background(if (isCenterSelected) ZeroXLaunchBevel else ZeroXKeycapBevel)
+                            .padding(bottom = 3.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = if (isCenterSelected) {
+                                        listOf(ZeroXLaunchTop, ZeroXLaunchMid, ZeroXLaunchBottom)
+                                    } else {
+                                        listOf(ZeroXKeycapTop, ZeroXKeycapBottom)
+                                    }
+                                )
+                            )
                             .clickable { onSelectRoute(centerItem.route) }
                             .testTag("nav_tab_${centerItem.route}"),
-                        shape = CircleShape,
-                        color = SurfaceTitaniumElevated,
-                        border = BorderStroke(
-                            width = if (isCenterSelected) 2.2.dp else 1.6.dp,
-                            color = if (isCenterSelected) ZeroXAccentBright else ZeroXAccent.copy(alpha = 0.85f)
-                        )
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Image(
-                                painter = painterResource(id = R.drawable.img_zerox_logo),
-                                contentDescription = centerItem.label,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(CircleShape)
-                            )
-                        }
+                        Image(
+                            painter = painterResource(id = R.drawable.img_zerox_logo),
+                            contentDescription = centerItem.label,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(41.dp)
+                                .clip(CircleShape)
+                        )
                     }
                 }
 
                 rightItems.forEach { item ->
+                    val tabAccent = when {
+                        item.route.contains("command", ignoreCase = true) -> ZeroXVioletBright
+                        item.route.contains("report", ignoreCase = true) || item.route.contains("insight", ignoreCase = true) -> ZeroXEmeraldBright
+                        else -> ZeroXAccentBright
+                    }
                     PremiumNavTabSlot(
                         item = item,
                         isSelected = currentRoute == item.route,
+                        activeColor = tabAccent,
                         onClick = { onSelectRoute(item.route) },
                         modifier = Modifier.weight(1f)
                     )
@@ -968,16 +998,17 @@ fun ZeroXPremiumBottomBar(
 private fun PremiumNavTabSlot(
     item: ZeroXBottomNavItem,
     isSelected: Boolean,
+    activeColor: Color = ZeroXAccentBright,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val iconColor by animateColorAsState(
-        targetValue = if (isSelected) ZeroXAccentBright else MetallicSilverMuted,
+        targetValue = if (isSelected) activeColor else TextMuted,
         animationSpec = tween(160),
         label = "nav_icon_color"
     )
     val labelColor by animateColorAsState(
-        targetValue = if (isSelected) TextPrimary else MetallicSilverMuted,
+        targetValue = if (isSelected) TextPrimary else TextMuted,
         animationSpec = tween(160),
         label = "nav_label_color"
     )
@@ -987,22 +1018,6 @@ private fun PremiumNavTabSlot(
             .heightIn(min = 52.dp)
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
-            .drawBehind {
-                if (isSelected) {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                ZeroXAccent.copy(alpha = 0.20f),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width / 2f, size.height * 0.48f),
-                            radius = size.minDimension * 0.85f
-                        ),
-                        radius = size.minDimension * 0.85f,
-                        center = Offset(size.width / 2f, size.height * 0.48f)
-                    )
-                }
-            }
             .testTag("nav_tab_${item.route}"),
         contentAlignment = Alignment.Center
     ) {
@@ -1010,18 +1025,38 @@ private fun PremiumNavTabSlot(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            Icon(
-                imageVector = if (isSelected) item.selectedIcon else item.icon,
-                contentDescription = item.label,
-                tint = iconColor,
-                modifier = Modifier.size(22.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        if (isSelected) {
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    activeColor.copy(alpha = 0.26f),
+                                    activeColor.copy(alpha = 0.10f)
+                                )
+                            )
+                        } else {
+                            Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
+                        }
+                    )
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isSelected) item.selectedIcon else item.icon,
+                    contentDescription = item.label,
+                    tint = iconColor,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
             Text(
                 text = item.label,
                 color = labelColor,
-                fontSize = 10.5.sp,
+                fontSize = 10.sp,
                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
         }

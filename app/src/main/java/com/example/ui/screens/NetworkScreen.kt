@@ -14,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -60,41 +61,45 @@ fun NetworkScreen(
     }
 
     GameBoostAppBackground {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .testTag("network_screen_lazy_column"),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            if (shouldShowNetworkBanner) {
-                item {
-                    AdMobAdaptiveBannerSlot(
-                        visibilityContext = networkVisibility,
-                        adManager = adManager,
-                        testTagName = "network_tools_ad_banner_slot"
-                    )
-                }
-            }
+        Column(modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clipToBounds()
+                    .testTag("network_screen_lazy_column"),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
 
             item {
                 GameBoostScreenHeader(
-                    title = "Network",
+                    title = "Network Lab",
+                    subtitle = "Live connection stability & ping diagnostics",
                     icon = Icons.Default.Wifi,
-                    iconTint = ZeroXAccentBright,
+                    iconTint = ZeroXSkyBlue,
                     onBackClick = onBackClick,
                     backButtonTestTag = "network_back_button"
+                )
+            }
+
+            item {
+                ZeroXMascotGuidanceCard(
+                    screenKey = ZeroXGuidanceTips.KEY_NETWORK,
+                    title = "Stable Ping Wins Matches",
+                    message = "Check gateway latency and jitter before ranked games. Switch to 5GHz Wi-Fi when spikes appear.",
+                    accentColor = ZeroXSkyBlue
                 )
             }
 
             // Connection Status & Diagnostics Hero Card
             item {
                 GameBoostHeroCard(
-                    accentStart = if (stats.isConnected) ZeroXAccentBright else NeonRed,
-                    accentEnd = if (stats.isConnected) MetallicSilver else AmberWarning,
-                    backgroundResId = R.drawable.img_network_cyber_banner,
+                    accentStart = if (stats.isConnected) ZeroXCyan else NeonRed,
+                    accentEnd = if (stats.isConnected) ZeroXBlue else AmberWarning,
+                    backgroundResId = ZeroXArtworkRegistry.BATTLE_CYAN,
                     rightAlignedArtwork = true,
-                    artworkAspectRatio = 16f / 9f,
+                    artworkAspectRatio = 1f,
                     contentPadding = PaddingValues(16.dp)
                 ) {
                     Row(
@@ -383,6 +388,14 @@ fun NetworkScreen(
             }
 
             item { Spacer(modifier = Modifier.height(12.dp)) }
+        }
+            if (shouldShowNetworkBanner) {
+                ZeroXAdBannerDock(
+                    visibilityContext = networkVisibility,
+                    adManager = adManager,
+                    testTagName = "network_tools_ad_banner_slot"
+                )
+            }
         }
     }
 }

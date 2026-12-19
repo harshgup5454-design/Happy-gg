@@ -331,7 +331,7 @@ private fun ProfileHeroBannerCard(
                         .height(bannerHeight)
                 ) {
                     Image(
-                        painter = painterResource(id = R.drawable.img_profile_banner),
+                        painter = painterResource(id = ZeroXArtworkRegistry.HUNTER_PROMO),
                         contentDescription = stringResource(R.string.profile_banner_cd),
                         contentScale = ContentScale.Crop,
                         alignment = BiasAlignment(0f, -0.55f),

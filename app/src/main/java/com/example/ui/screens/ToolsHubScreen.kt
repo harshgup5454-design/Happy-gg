@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -54,7 +55,10 @@ fun ToolsHubScreen(
     onNavigateToDeviceControl: () -> Unit,
     onNavigateToSmartGaming: () -> Unit = {},
     onNavigateToGamePreparation: () -> Unit = {},
-    onNavigateToPremium: () -> Unit = {}
+    onNavigateToPhoneCleanup: () -> Unit = {},
+    onNavigateToPremium: () -> Unit = {},
+    onNavigateToDeviceIq: () -> Unit = {},
+    onNavigateToCommandCenter: () -> Unit = {}
 ) {
     val adState by adManager.adState.collectAsState()
     val toolsVisibility = AdVisibilityContext(
@@ -68,34 +72,49 @@ fun ToolsHubScreen(
     }
 
     GameBoostAppBackground {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .testTag("tools_hub_lazy_column"),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            if (shouldShowToolsBanner) {
-                item {
-                    AdMobAdaptiveBannerSlot(
-                        visibilityContext = toolsVisibility,
-                        adManager = adManager,
-                        testTagName = "tools_hub_ad_banner_slot"
-                    )
-                }
-            }
+        Column(modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clipToBounds()
+                    .testTag("tools_hub_lazy_column"),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
 
             item {
                 GameBoostScreenHeader(
                     title = "Gaming Tools",
                     subtitle = "Diagnostics, network, and device controls",
                     icon = Icons.Default.Memory,
-                    iconTint = ZeroXAccentBright,
+                    iconTint = ZeroXCyan,
                     trailingContent = if (isAutopilotActive) {
                         {
                             StatusPillBadge(text = "Autopilot", color = NeonGreen)
                         }
                     } else null
+                )
+            }
+
+            item {
+                ZeroXMascotGuidanceCard(
+                    screenKey = ZeroXGuidanceTips.KEY_TOOLS_HUB,
+                    title = "Pick Your Tool",
+                    message = "Every tool is color-coded: violet for Command Center, cyan for network & diagnostics, amber for device controls.",
+                    accentColor = ZeroXVioletBright
+                )
+            }
+
+            item {
+                ToolLauncherCard(
+                    title = "Master Command Center",
+                    subtitle = "Java, Python & English orchestration · 4 Power Modes",
+                    icon = Icons.Default.Terminal,
+                    accentColor = ZeroXVioletBright,
+                    badge = "CMD",
+                    modifier = Modifier.testTag("tools_hub_command_center_card"),
+                    onClick = onNavigateToCommandCenter
                 )
             }
 
@@ -158,6 +177,64 @@ fun ToolsHubScreen(
             }
 
             item {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 64.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(onClick = onNavigateToPhoneCleanup)
+                        .testTag("tools_hub_phone_cleanup_card"),
+                    shape = RoundedCornerShape(16.dp),
+                    color = SurfaceTitanium,
+                    border = BorderStroke(1.dp, NeonGreen.copy(alpha = 0.48f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(NeonGreen.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CleaningServices,
+                                contentDescription = "Clean Up Your Phone",
+                                tint = NeonGreen,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Clean Up Your Phone",
+                                fontFamily = SpaceGroteskFontFamily,
+                                color = TextPrimary,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Safe developer options, background sync & storage guide",
+                                color = MetallicSilverMuted,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = "Open Clean Up Your Phone",
+                            tint = MetallicSilver
+                        )
+                    }
+                }
+            }
+
+            item {
                 TacticalCardEntrance(delayMillis = 0) {
                     GameBoostHeroCard(
                         accentStart = ZeroXAccentBright,
@@ -194,6 +271,20 @@ fun ToolsHubScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
+            }
+
+            item {
+                TacticalCardEntrance(delayMillis = 35) {
+                    ToolLauncherCard(
+                        title = "ZeroX Device IQ",
+                        subtitle = "RAM, SoC, GPU, Vulkan, Display, Storage & Thermals",
+                        icon = Icons.Default.Memory,
+                        accentColor = ZeroXAccentBright,
+                        badge = "HARDWARE",
+                        modifier = Modifier.testTag("tool_card_device_iq"),
+                        onClick = onNavigateToDeviceIq
+                    )
                 }
             }
 
@@ -304,6 +395,14 @@ fun ToolsHubScreen(
             }
 
             item { Spacer(modifier = Modifier.height(12.dp)) }
+        }
+            if (shouldShowToolsBanner) {
+                ZeroXAdBannerDock(
+                    visibilityContext = toolsVisibility,
+                    adManager = adManager,
+                    testTagName = "tools_hub_ad_banner_slot"
+                )
+            }
         }
     }
 }

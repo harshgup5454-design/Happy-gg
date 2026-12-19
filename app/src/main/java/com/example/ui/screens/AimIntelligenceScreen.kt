@@ -105,11 +105,21 @@ fun AimIntelligenceScreen(
         ) {
             item {
                 GameBoostScreenHeader(
-                    title = "Aim & Control",
+                    title = "Aim Lab",
+                    subtitle = "Sensitivity presets, calculator & rotation guides",
                     icon = Icons.Default.GpsFixed,
                     iconTint = ZeroXAccentBright,
                     onBackClick = onBackClick,
                     backButtonTestTag = "aim_back_button"
+                )
+            }
+
+            item {
+                ZeroXMascotGuidanceCard(
+                    screenKey = ZeroXGuidanceTips.KEY_AIM,
+                    title = "Dial In Your Aim",
+                    message = "Test presets for your favorite shooters and fine-tune gyro or ADS comfort cleanly without altering game files.",
+                    accentColor = ZeroXAccentBright
                 )
             }
 

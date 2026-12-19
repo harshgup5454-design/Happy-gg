@@ -19,6 +19,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -30,11 +31,17 @@ import com.example.ads.AdManager
 import com.example.ads.AdScreenLocation
 import com.example.ads.AdVisibilityContext
 import com.example.ads.GoogleAdMobManager
+import com.example.data.BenchmarkLabRunResult
 import com.example.data.BenchmarkSessionReport
+import com.example.data.DeviceIqReport
 import com.example.data.DeviceStats
+import com.example.data.GameProfile
 import com.example.data.GamingProtectionStatus
+import com.example.data.ManualFpsValidationResult
+import com.example.data.ManualFpsValidator
 import com.example.data.MembershipManager
 import com.example.data.SessionAnalyticsAggregator
+import com.example.data.ZeroXFpsIntelligenceEngine
 import com.example.export.ReportCardExportResult
 import com.example.export.ReportCardExporter
 import com.example.ui.components.*
@@ -53,6 +60,11 @@ fun ReportsScreen(
     isScanning: Boolean = false,
     protectionStatus: GamingProtectionStatus = GamingProtectionStatus(),
     adManager: AdManager = GoogleAdMobManager,
+    deviceIqReport: DeviceIqReport? = null,
+    benchmarkLabResults: List<BenchmarkLabRunResult> = emptyList(),
+    gameProfiles: List<GameProfile> = emptyList(),
+    onNavigateToDeviceIq: (() -> Unit)? = null,
+    onEnsureDeviceIq: () -> Unit = {},
     onStartBenchmark: (String, String, String, String, String) -> Unit,
     onStopBenchmark: (Float?, Float?) -> Unit,
     onUpdateUserReportedFps: (String, Float?) -> Unit = { _, _ -> },
@@ -74,6 +86,13 @@ fun ReportsScreen(
     var showStopDialog by remember { mutableStateOf(false) }
     var inputAvgFpsText by remember { mutableStateOf("") }
     var inputMinFpsText by remember { mutableStateOf("") }
+    var stopDialogFpsError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(deviceIqReport == null) {
+        if (deviceIqReport == null) {
+            onEnsureDeviceIq()
+        }
+    }
 
     val context = LocalContext.current
     val entitlement by MembershipManager.entitlement.collectAsState()
@@ -122,31 +141,75 @@ fun ReportsScreen(
         String.format(Locale.US, "%02d:%02d", mins, secs)
     }
 
+    val contextTitle = resolvedSelection.primary?.gameTitle ?: selectedGame
+    val contextPackage = resolvedSelection.primary?.packageName?.takeIf { it.isNotBlank() }
+        ?: gameProfiles.firstOrNull { it.name.equals(contextTitle, ignoreCase = true) }?.packageName
+    val matchingGameProfile = remember(gameProfiles, contextTitle, contextPackage) {
+        gameProfiles.firstOrNull {
+            (!contextPackage.isNullOrBlank() && it.packageName.equals(contextPackage, ignoreCase = true)) ||
+                it.name.equals(contextTitle, ignoreCase = true)
+        }
+    }
+    val fpsIntelligenceReport = remember(
+        contextTitle,
+        contextPackage,
+        matchingGameProfile,
+        deviceIqReport,
+        stats,
+        benchmarkSessions,
+        benchmarkLabResults
+    ) {
+        ZeroXFpsIntelligenceEngine.evaluate(
+            gameTitle = contextTitle,
+            packageName = contextPackage,
+            selectedGameProfile = matchingGameProfile,
+            deviceIqReport = deviceIqReport,
+            deviceStats = stats,
+            sessions = benchmarkSessions,
+            benchmarkLabResults = benchmarkLabResults
+        )
+    }
+
     GameBoostAppBackground {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .testTag("reports_lazy_column"),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val isWideLayout = maxWidth >= 600.dp
+
+            Column(modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clipToBounds()
+                    .testTag("reports_lazy_column"),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
             item {
                 GameBoostScreenHeader(
-                    title = "Reports",
-                    subtitle = "Insights · Session logs & thermal trends",
+                    title = "Reports & Insights",
+                    subtitle = "Session logs, stability & thermal trends",
                     icon = Icons.Default.BarChart,
-                    iconTint = ZeroXAccentBright
+                    iconTint = ZeroXEmeraldBright
+                )
+            }
+
+            item {
+                ZeroXMascotGuidanceCard(
+                    screenKey = ZeroXGuidanceTips.KEY_REPORTS,
+                    title = "Track Real Progress",
+                    message = "Review your battery drain, temperature peaks, and throttling history across real gaming sessions.",
+                    accentColor = ZeroXEmeraldBright
                 )
             }
 
             // Tactical Live Session Recorder Console
             item {
                 GameBoostHeroCard(
-                    accentStart = ZeroXAccentBright,
-                    accentEnd = ZeroXAccentDeep,
-                    backgroundResId = R.drawable.img_gaming_arena_banner,
+                    accentStart = ZeroXEmeraldBright,
+                    accentEnd = ZeroXCyan,
+                    backgroundResId = ZeroXArtworkRegistry.HUNTER_PROMO,
                     rightAlignedArtwork = true,
-                    artworkAspectRatio = 16f / 9f
+                    artworkAspectRatio = 0.85f
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -369,6 +432,22 @@ fun ReportsScreen(
             // Daily/Weekly Session Analytics Summary
             item {
                 SessionAnalyticsOverviewCard(summary = sessionSummary)
+            }
+
+            // Four-Pillar ZeroX FPS Intelligence Card
+            item {
+                ZeroXFpsIntelligenceCard(
+                    report = fpsIntelligenceReport,
+                    isWideLayout = isWideLayout,
+                    canEditUserReportedFps = resolvedSelection.primary != null,
+                    onAddOrEditUserReportedFps = {
+                        resolvedSelection.primary?.let { primary ->
+                            editingFpsSessionId = primary.id
+                            editingFpsStartInRemove = false
+                        }
+                    },
+                    onOpenDeviceIq = onNavigateToDeviceIq
+                )
             }
 
             // Performance Intelligence Dashboard (Engine-driven, compatible-session aware)
@@ -637,15 +716,14 @@ fun ReportsScreen(
                 }
             }
 
-            // Bottom Reports Adaptive Banner Slot
+        }
             if (shouldShowReportsBanner) {
-                item {
-                    AdMobAdaptiveBannerSlot(
-                        visibilityContext = reportsBannerVisibility,
-                        adManager = adManager,
-                        testTagName = "reports_ad_banner_slot"
-                    )
-                }
+                ZeroXAdBannerDock(
+                    visibilityContext = reportsBannerVisibility,
+                    adManager = adManager,
+                    testTagName = "reports_ad_banner_slot"
+                )
+            }
             }
         }
     }
@@ -653,51 +731,89 @@ fun ReportsScreen(
     // Dialog when completing benchmark session
     if (showStopDialog) {
         AlertDialog(
-            onDismissRequest = { showStopDialog = false },
+            onDismissRequest = {
+                showStopDialog = false
+                stopDialogFpsError = null
+            },
             containerColor = SurfaceTitaniumElevated,
             shape = RoundedCornerShape(20.dp),
             title = { Text("Log Final Session Metrics", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Enter FPS from your OEM overlay, or leave blank.",
+                        text = "Optional: enter FPS observed from Game Turbo or an external overlay as User-Reported FPS (saved separately from device telemetry).",
                         color = TextSecondary,
                         fontSize = 12.sp
                     )
                     OutlinedTextField(
                         value = inputAvgFpsText,
-                        onValueChange = { inputAvgFpsText = it },
-                        label = { Text("Observed Average FPS (Optional)", fontSize = 11.sp) },
-                        placeholder = { Text("e.g. 30.5", fontSize = 11.sp) },
+                        onValueChange = {
+                            inputAvgFpsText = it
+                            stopDialogFpsError = null
+                        },
+                        label = { Text("User-Reported FPS (Optional, 1–240)", fontSize = 11.sp) },
+                        placeholder = { Text("e.g. 59.5", fontSize = 11.sp) },
+                        isError = stopDialogFpsError != null,
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("stop_dialog_user_fps_input"),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = ZeroXAccentBright,
-                            unfocusedBorderColor = SurfaceTitaniumBorder
+                            unfocusedBorderColor = SurfaceTitaniumBorder,
+                            errorBorderColor = NeonRed
                         )
                     )
                     OutlinedTextField(
                         value = inputMinFpsText,
-                        onValueChange = { inputMinFpsText = it },
-                        label = { Text("Min FPS (Optional)", fontSize = 11.sp) },
-                        placeholder = { Text("e.g. 24.0", fontSize = 11.sp) },
+                        onValueChange = {
+                            inputMinFpsText = it
+                            stopDialogFpsError = null
+                        },
+                        label = { Text("Observed 1% Low Note (Optional, 1–240)", fontSize = 11.sp) },
+                        placeholder = { Text("e.g. 42.0", fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = ZeroXAccentBright,
                             unfocusedBorderColor = SurfaceTitaniumBorder
                         )
                     )
+                    if (stopDialogFpsError != null) {
+                        Text(
+                            text = stopDialogFpsError!!,
+                            color = NeonRed,
+                            fontSize = 11.sp,
+                            modifier = Modifier.testTag("stop_dialog_validation_error")
+                        )
+                    }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        val avg = inputAvgFpsText.toFloatOrNull()
-                        val min = inputMinFpsText.toFloatOrNull()
+                        val avgRes = if (inputAvgFpsText.isBlank()) null else ManualFpsValidator.validateInput(inputAvgFpsText)
+                        val minRes = if (inputMinFpsText.isBlank()) null else ManualFpsValidator.validateInput(inputMinFpsText)
+                        if (avgRes is ManualFpsValidationResult.Invalid) {
+                            stopDialogFpsError = avgRes.errorMessage
+                            return@Button
+                        }
+                        if (minRes is ManualFpsValidationResult.Invalid) {
+                            stopDialogFpsError = minRes.errorMessage
+                            return@Button
+                        }
+                        val validAvg = (avgRes as? ManualFpsValidationResult.Valid)?.fps
+                        val validMin = (minRes as? ManualFpsValidationResult.Valid)?.fps
                         showStopDialog = false
-                        onStopBenchmark(avg, min)
+                        stopDialogFpsError = null
+                        onStopBenchmark(validAvg, validMin)
                         inputAvgFpsText = ""
                         inputMinFpsText = ""
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = ZeroXAccent),
-                    modifier = Modifier.heightIn(min = 48.dp)
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("stop_dialog_save_button")
                 ) {
                     Text("Save Report", color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
@@ -706,11 +822,14 @@ fun ReportsScreen(
                 TextButton(
                     onClick = {
                         showStopDialog = false
+                        stopDialogFpsError = null
                         onStopBenchmark(null, null)
                         inputAvgFpsText = ""
                         inputMinFpsText = ""
                     },
-                    modifier = Modifier.heightIn(min = 48.dp)
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("stop_dialog_skip_fps_button")
                 ) {
                     Text("Skip FPS", color = TextSecondary)
                 }
@@ -780,16 +899,36 @@ fun BenchmarkReportCard(
             )
         }
 
+        val isAmbiguousLegacy = remember(report) {
+            ZeroXFpsIntelligenceEngine.isAmbiguousLegacyMeasuredRow(report)
+        }
+        val isGenuineMeasured = remember(report) {
+            report.measuredAvgFps != null &&
+                ZeroXFpsIntelligenceEngine.isGenuineMeasuredExternalSource(report.fpsMeasurementSource)
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             HardwareChip(
                 modifier = Modifier.weight(1f),
-                label = "AVG FPS",
-                value = report.measuredAvgFps?.let { "$it FPS" } ?: "N/A",
-                sub = report.measuredMinFps?.let { "Min $it" } ?: "${report.displayRefreshRateHz.toInt()}Hz Display",
-                tint = if (report.measuredAvgFps != null) ZeroXAccentSoft else TextSecondary
+                label = "MEASURED FPS",
+                value = when {
+                    isGenuineMeasured -> "${report.measuredAvgFps} FPS"
+                    isAmbiguousLegacy -> "${report.measuredAvgFps} FPS?"
+                    else -> "Unavailable"
+                },
+                sub = when {
+                    isGenuineMeasured -> report.measuredMinFps?.let { "Min $it" } ?: "External Profiler"
+                    isAmbiguousLegacy -> "Legacy Unverified Source"
+                    else -> "${report.displayRefreshRateHz.toInt()}Hz Display"
+                },
+                tint = when {
+                    isGenuineMeasured -> ZeroXAccentSoft
+                    isAmbiguousLegacy -> AmberWarning
+                    else -> TextSecondary
+                }
             )
             HardwareChip(
                 modifier = Modifier.weight(1f),
@@ -915,9 +1054,13 @@ fun BenchmarkReportCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Source: ${report.fpsMeasurementSource}",
+                    text = if (isAmbiguousLegacy) {
+                        "Source: ${report.fpsMeasurementSource} (Legacy Unverified)"
+                    } else {
+                        "Source: ${report.fpsMeasurementSource}"
+                    },
                     style = MaterialTheme.typography.labelSmall,
-                    color = TextMuted
+                    color = if (isAmbiguousLegacy) AmberWarning else TextMuted
                 )
                 StatusPillBadge(
                     text = comparisonDetails.confidenceTag,

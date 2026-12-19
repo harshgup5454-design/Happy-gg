@@ -740,4 +740,159 @@ class AdMobManagerTest {
         assertEquals(1, destroyCalls)
         assertEquals(1, clearCalls)
     }
+
+    @Test
+    fun testAdRetryPolicyUsesBoundedExponentialBackoffAndStopsAfterMaxAttempts() {
+        assertNull(AdRetryPolicy.computeRetryDelayMs(AdLoadStatus.LOADING, 1, null))
+        assertNull(AdRetryPolicy.computeRetryDelayMs(AdLoadStatus.LOADED, 1, null))
+
+        // Retries 1..3 for NO_FILL (Code 3) and NETWORK_ERROR (Code 2)
+        assertEquals(30_000L, AdRetryPolicy.computeRetryDelayMs(AdLoadStatus.NO_FILL, 1, com.google.android.gms.ads.AdRequest.ERROR_CODE_NO_FILL))
+        assertEquals(60_000L, AdRetryPolicy.computeRetryDelayMs(AdLoadStatus.NO_FILL, 2, com.google.android.gms.ads.AdRequest.ERROR_CODE_NO_FILL))
+        assertEquals(120_000L, AdRetryPolicy.computeRetryDelayMs(AdLoadStatus.NO_FILL, 3, com.google.android.gms.ads.AdRequest.ERROR_CODE_NO_FILL))
+        assertNull(AdRetryPolicy.computeRetryDelayMs(AdLoadStatus.NO_FILL, 4, com.google.android.gms.ads.AdRequest.ERROR_CODE_NO_FILL))
+
+        assertEquals(30_000L, AdRetryPolicy.computeRetryDelayMs(AdLoadStatus.FAILED, 1, com.google.android.gms.ads.AdRequest.ERROR_CODE_NETWORK_ERROR))
+        assertNull(AdRetryPolicy.computeRetryDelayMs(AdLoadStatus.FAILED, 4, com.google.android.gms.ads.AdRequest.ERROR_CODE_NETWORK_ERROR))
+
+        // Non-retryable configuration errors never auto-retry
+        assertNull(AdRetryPolicy.computeRetryDelayMs(AdLoadStatus.FAILED, 1, com.google.android.gms.ads.AdRequest.ERROR_CODE_INVALID_REQUEST))
+        assertNull(AdRetryPolicy.computeRetryDelayMs(AdLoadStatus.FAILED, 1, com.google.android.gms.ads.AdRequest.ERROR_CODE_APP_ID_MISSING))
+    }
+
+    @Test
+    fun testBannerNoFillHidesContainerAndErrorTextAndRestoresOnSubsequentSuccess() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        @Suppress("DEPRECATION")
+        val netInfo = org.robolectric.shadows.ShadowNetworkInfo.newInstance(
+            android.net.NetworkInfo.DetailedState.CONNECTED,
+            ConnectivityManager.TYPE_WIFI,
+            0,
+            true,
+            android.net.NetworkInfo.State.CONNECTED
+        )
+        Shadows.shadowOf(cm).setActiveNetworkInfo(netInfo)
+        val caps = org.robolectric.shadows.ShadowNetworkCapabilities.newInstance()
+        Shadows.shadowOf(caps).addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        Shadows.shadowOf(cm).setNetworkCapabilities(cm.activeNetwork, caps)
+
+        var capturedAdView: com.google.android.gms.ads.AdView? = null
+        val manager = object : DefaultAdManager(isProEntitlementActive = { false }) {
+            override fun loadBannerAd(adView: com.google.android.gms.ads.AdView) {
+                capturedAdView = adView
+            }
+        }.apply {
+            updateStateForTesting { it.copy(canRequestAds = true, isNetworkAvailable = true, isSdkInitialized = true) }
+        }
+
+        composeTestRule.setContent {
+            GameBoostTheme {
+                androidx.compose.foundation.layout.Column {
+                    com.example.ui.components.AdMobAdaptiveBannerSlot(
+                        visibilityContext = AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD),
+                        adManager = manager,
+                        testTagName = "test_banner_slot"
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+        assertNotNull(capturedAdView)
+
+        // While initial load is in-flight, banner container stays hidden with zero error/loading clutter
+        composeTestRule.onNodeWithTag("test_banner_slot").assertDoesNotExist()
+
+        // Simulate AdMob Code 3 (NO_FILL)
+        val noFillError = com.google.android.gms.ads.LoadAdError(
+            com.google.android.gms.ads.AdRequest.ERROR_CODE_NO_FILL,
+            "No fill.",
+            "com.google.android.gms.ads",
+            null,
+            null
+        )
+        composeTestRule.runOnUiThread {
+            capturedAdView?.adListener?.onAdFailedToLoad(noFillError)
+        }
+        composeTestRule.waitForIdle()
+
+        // Banner container, internal error codes, and retry button must be completely hidden
+        composeTestRule.onNodeWithTag("test_banner_slot").assertDoesNotExist()
+        composeTestRule.onNodeWithText("No Fill", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("Code 3", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("Retry", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("Google AdMob", substring = true).assertDoesNotExist()
+        assertEquals(AdLoadStatus.NO_FILL, manager.adState.value.homeBannerStatus)
+
+        // Subsequent ad request succeeds -> banner automatically restores and displays normally
+        composeTestRule.runOnUiThread {
+            capturedAdView?.adListener?.onAdLoaded()
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("test_banner_slot").assertIsDisplayed()
+        composeTestRule.onNodeWithText("No Fill", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("Retry", substring = true).assertDoesNotExist()
+        assertEquals(AdLoadStatus.LOADED, manager.adState.value.homeBannerStatus)
+    }
+
+    @Test
+    fun testBannerDoesNotRequestAdsWhileLifecycleIsBackgrounded() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        @Suppress("DEPRECATION")
+        val netInfo = org.robolectric.shadows.ShadowNetworkInfo.newInstance(
+            android.net.NetworkInfo.DetailedState.CONNECTED,
+            ConnectivityManager.TYPE_WIFI,
+            0,
+            true,
+            android.net.NetworkInfo.State.CONNECTED
+        )
+        Shadows.shadowOf(cm).setActiveNetworkInfo(netInfo)
+        val caps = org.robolectric.shadows.ShadowNetworkCapabilities.newInstance()
+        Shadows.shadowOf(caps).addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        Shadows.shadowOf(cm).setNetworkCapabilities(cm.activeNetwork, caps)
+
+        var loadCallCount = 0
+        val manager = object : DefaultAdManager(isProEntitlementActive = { false }) {
+            override fun loadBannerAd(adView: com.google.android.gms.ads.AdView) {
+                loadCallCount += 1
+            }
+        }.apply {
+            updateStateForTesting { it.copy(canRequestAds = true, isNetworkAvailable = true, isSdkInitialized = true) }
+        }
+
+        val lifecycleOwner = object : androidx.lifecycle.LifecycleOwner {
+            val registry = androidx.lifecycle.LifecycleRegistry(this).apply {
+                currentState = androidx.lifecycle.Lifecycle.State.CREATED
+            }
+            override val lifecycle: androidx.lifecycle.Lifecycle get() = registry
+        }
+
+        composeTestRule.setContent {
+            GameBoostTheme {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.lifecycle.compose.LocalLifecycleOwner provides lifecycleOwner
+                ) {
+                    com.example.ui.components.AdMobAdaptiveBannerSlot(
+                        visibilityContext = AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD),
+                        adManager = manager,
+                        testTagName = "bg_banner_slot"
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // While CREATED (backgrounded), zero ad requests are issued
+        assertEquals(0, loadCallCount)
+        composeTestRule.onNodeWithTag("bg_banner_slot").assertDoesNotExist()
+
+        // Moving to STARTED / RESUMED issues a single initial request
+        composeTestRule.runOnUiThread {
+            lifecycleOwner.registry.currentState = androidx.lifecycle.Lifecycle.State.RESUMED
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(1, loadCallCount)
+    }
 }

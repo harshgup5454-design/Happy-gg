@@ -253,6 +253,11 @@ fun TacticalArcGauge(
     accentColor: Color,
     modifier: Modifier = Modifier
 ) {
+    val arcBrush = remember(accentColor) {
+        Brush.sweepGradient(
+            listOf(accentColor.copy(alpha = 0.65f), accentColor, MetallicSilver)
+        )
+    }
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(10.dp),
@@ -282,9 +287,7 @@ fun TacticalArcGauge(
                         style = Stroke(width = stroke, cap = StrokeCap.Round)
                     )
                     drawArc(
-                        brush = Brush.sweepGradient(
-                            listOf(accentColor.copy(alpha = 0.65f), accentColor, MetallicSilver)
-                        ),
+                        brush = arcBrush,
                         startAngle = 140f,
                         sweepAngle = (260f * progress.coerceIn(0.05f, 1f)),
                         useCenter = false,
@@ -700,11 +703,11 @@ fun LandscapeRightWing(
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(0.dp), verticalAlignment = Alignment.CenterVertically) {
                         IconButton(
                             onClick = onToggleCompact,
                             modifier = Modifier
-                                .size(34.dp)
+                                .size(48.dp)
                                 .testTag("overlay_compact_button")
                         ) {
                             Icon(
@@ -717,7 +720,7 @@ fun LandscapeRightWing(
                         IconButton(
                             onClick = onClose,
                             modifier = Modifier
-                                .size(34.dp)
+                                .size(48.dp)
                                 .testTag("overlay_close_button")
                         ) {
                             Icon(
@@ -775,21 +778,21 @@ fun LandscapeRightWing(
                             )
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            IconButton(onClick = onToggleTimer, modifier = Modifier.size(28.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(0.dp), verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = onToggleTimer, modifier = Modifier.size(48.dp)) {
                                 Icon(
                                     imageVector = if (effectiveTimerRunning) Icons.Default.Pause else Icons.Default.PlayArrow,
                                     contentDescription = "Pause or Resume Timer",
                                     tint = accentColor,
-                                    modifier = Modifier.size(14.dp)
+                                    modifier = Modifier.size(15.dp)
                                 )
                             }
-                            IconButton(onClick = onResetTimer, modifier = Modifier.size(28.dp)) {
+                            IconButton(onClick = onResetTimer, modifier = Modifier.size(48.dp)) {
                                 Icon(
                                     imageVector = Icons.Default.RestartAlt,
                                     contentDescription = "Reset Timer",
                                     tint = TextSecondary,
-                                    modifier = Modifier.size(14.dp)
+                                    modifier = Modifier.size(15.dp)
                                 )
                             }
                         }

@@ -689,20 +689,26 @@ open class InterstitialAdController(
         if (lastShownElapsedMs != Long.MIN_VALUE && now - lastShownElapsedMs < minIntervalBetweenAdsMs) {
             return true
         }
-        while (hourlyImpressionTimestamps.isNotEmpty() &&
-            now - hourlyImpressionTimestamps.peekFirst() >= ONE_HOUR_MS
-        ) {
-            hourlyImpressionTimestamps.removeFirst()
+        while (hourlyImpressionTimestamps.isNotEmpty()) {
+            val oldest = hourlyImpressionTimestamps.peekFirst() ?: break
+            if (now - oldest >= ONE_HOUR_MS) {
+                hourlyImpressionTimestamps.removeFirst()
+            } else {
+                break
+            }
         }
         return hourlyImpressionTimestamps.size >= maxAdsPerHour
     }
 
     private fun recordImpressionLocked(now: Long) {
         lastShownElapsedMs = now
-        while (hourlyImpressionTimestamps.isNotEmpty() &&
-            now - hourlyImpressionTimestamps.peekFirst() >= ONE_HOUR_MS
-        ) {
-            hourlyImpressionTimestamps.removeFirst()
+        while (hourlyImpressionTimestamps.isNotEmpty()) {
+            val oldest = hourlyImpressionTimestamps.peekFirst() ?: break
+            if (now - oldest >= ONE_HOUR_MS) {
+                hourlyImpressionTimestamps.removeFirst()
+            } else {
+                break
+            }
         }
         hourlyImpressionTimestamps.addLast(now)
     }

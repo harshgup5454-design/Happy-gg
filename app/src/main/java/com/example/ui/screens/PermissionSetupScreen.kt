@@ -255,9 +255,18 @@ fun PermissionSetupScreen(
                 }
 
                 item {
+                    ZeroXMascotGuidanceCard(
+                        screenKey = ZeroXGuidanceTips.KEY_PERMISSIONS,
+                        title = "Why ZeroX Asks",
+                        message = "Every permission is optional and strictly unlocks a real Android feature like DND or the floating HUD.",
+                        accentColor = ZeroXAmberBright
+                    )
+                }
+
+                item {
                     GameBoostHeroCard(
-                        accentStart = ZeroXAccentBright,
-                        accentEnd = MetallicSilver,
+                        accentStart = ZeroXAmberBright,
+                        accentEnd = ZeroXCyan,
                         contentPadding = PaddingValues(14.dp)
                     ) {
                         Row(

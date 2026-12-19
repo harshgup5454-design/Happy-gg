@@ -57,8 +57,10 @@ import com.example.data.AdaptivePolicyEngine
 import com.example.data.DeviceCapabilityProbe
 import com.example.data.DeviceControlEngine
 import com.example.data.DeviceMonitor
+import com.example.data.DeviceStats
 import com.example.data.GameBoostDatabase
 import com.example.data.GamingProtectionEngine
+import com.example.data.LowEndModeManager
 import com.example.data.NetworkMonitor
 import com.example.data.OverlayConfig
 import com.example.data.OverlayPreferences
@@ -68,6 +70,7 @@ import com.example.data.SessionRestorationCoordinator
 import com.example.data.SystemSettingsLock
 import com.example.data.ThermalMonitor
 import com.example.data.ThermalSnapshot
+import com.example.data.ZeroXWorkloadCounters
 import com.example.smartgaming.SmartGamingManager
 import com.example.ui.components.GamingSidebarContent
 import com.example.ui.theme.GameBoostTheme
@@ -135,6 +138,7 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
     private var thermalCallback: ((Int, String) -> Unit)? = null
     private var currentAdaptivePolicy: AdaptivePolicy? = null
     private var lastNotifiedThermalSeverity: ProtectionSeverity = ProtectionSeverity.SAFE
+    private var lastNotificationAssistKey: Boolean? = null
     private val sessionTimer = ElapsedSessionTimer()
 
     private val coroutineExceptionHandler = CoroutineExceptionHandler { _, throwable ->
@@ -318,18 +322,30 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
             _isViewModelTelemetryActive.value = active
         }
 
+        private const val MAX_DIAGNOSTIC_LOG_ENTRIES = 35
+        private val diagnosticLogLock = Any()
+        private val diagnosticLogBuffer = ArrayDeque<String>(MAX_DIAGNOSTIC_LOG_ENTRIES)
         private val _diagnosticLogs = MutableStateFlow<List<String>>(emptyList())
         val diagnosticLogs: StateFlow<List<String>> = _diagnosticLogs.asStateFlow()
 
-        private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
+        private val timeFormatThreadLocal = ThreadLocal.withInitial {
+            SimpleDateFormat("HH:mm:ss", Locale.US)
+        }
 
         fun logEvent(message: String) {
             if (BuildConfig.DEBUG) {
                 Log.d(TAG, message)
             }
-            val stamp = timeFormat.format(Date())
+            val stamp = timeFormatThreadLocal.get()?.format(Date()).orEmpty()
             val entry = "[$stamp] $message"
-            _diagnosticLogs.value = (listOf(entry) + _diagnosticLogs.value).take(35)
+            val snapshot = synchronized(diagnosticLogLock) {
+                diagnosticLogBuffer.addFirst(entry)
+                while (diagnosticLogBuffer.size > MAX_DIAGNOSTIC_LOG_ENTRIES) {
+                    diagnosticLogBuffer.removeLast()
+                }
+                diagnosticLogBuffer.toList()
+            }
+            _diagnosticLogs.value = snapshot
         }
 
         fun setAppForeground(inForeground: Boolean) {
@@ -812,9 +828,16 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
 
     private fun updateForegroundNotification(config: OverlayConfig) {
         if (!isForegroundStarted) return
+        val assistKey = config.edgeTouchGuardEnabled || config.crosshairEnabled
+        if (lastNotificationAssistKey == assistKey) {
+            ZeroXWorkloadCounters.overlayNotificationSkips.incrementAndGet()
+            return
+        }
         try {
             val manager = getSystemService(NotificationManager::class.java)
             manager?.notify(NOTIFICATION_ID, buildOverlayNotification(config))
+            lastNotificationAssistKey = assistKey
+            ZeroXWorkloadCounters.overlayNotificationUpdates.incrementAndGet()
         } catch (_: Throwable) {}
     }
 
@@ -833,7 +856,8 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
                 manager?.createNotificationChannel(channel)
             }
 
-            val notification = buildOverlayNotification(OverlayPreferences.config.value)
+            val config = OverlayPreferences.config.value
+            val notification = buildOverlayNotification(config)
 
             val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
@@ -842,16 +866,20 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
             }
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
             isForegroundStarted = true
+            lastNotificationAssistKey = config.edgeTouchGuardEnabled || config.crosshairEnabled
+            ZeroXWorkloadCounters.overlayNotificationUpdates.incrementAndGet()
             logEvent("Foreground notification started cleanly (type=$fgsType)")
             true
         } catch (t: Throwable) {
             isForegroundStarted = false
+            lastNotificationAssistKey = null
             logEvent("Foreground start exception: ${t.javaClass.simpleName}: ${t.message}")
             false
         }
     }
 
     private fun stopForegroundSafely() {
+        lastNotificationAssistKey = null
         if (!isForegroundStarted) return
         try {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -1079,6 +1107,8 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
             while (isActive) {
                 val mode = currentPollingMode()
                 if (mode == HudPollingMode.SUSPENDED) break
+                ZeroXWorkloadCounters.overlayPollIterations.incrementAndGet()
+                var loopStats: DeviceStats? = null
                 try {
                     val vmOwnsSessionTelemetry = _isViewModelTelemetryActive.value
                     val needsFullSidebar = mode == HudPollingMode.FULL_SIDEBAR
@@ -1106,6 +1136,7 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
                         stopSelf()
                         break
                     }
+                    loopStats = stats
                     // Always visible in both Compact Pill and Full Sidebar (update only on change)
                     if (batteryTemp != stats.batteryTemperatureC) batteryTemp = stats.batteryTemperatureC
                     if (batteryLevel != stats.batteryLevelPercent) batteryLevel = stats.batteryLevelPercent
@@ -1229,8 +1260,15 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
                 } catch (t: Throwable) {
                     logEvent("Telemetry polling warning: ${t.javaClass.simpleName}: ${t.message}")
                 }
+                val profile = DeviceCapabilityProbe.getCachedProfile()
                 if (isSystemLowMemory && availMemory >= 1.0f && !isLowBatteryBackoff) {
                     isSystemLowMemory = false
+                    LowEndModeManager.setTrimMemoryPressure(
+                        context = applicationContext,
+                        active = false,
+                        capabilityProfile = profile,
+                        deviceStats = loopStats
+                    )
                 }
                 val baseCadence = SmartGamingManager.autopilotState.value.monitoringIntervalMs
                 val standardDelay = resolvePollingDelayMs(
@@ -1238,18 +1276,27 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
                     profileIntervalMs = baseCadence,
                     isLowBatteryBackoff = isLowBatteryBackoff
                 )
-                val snapshot = ThermalMonitor.getThermalSnapshot(applicationContext)
-                val profile = DeviceCapabilityProbe.getCachedProfile()
+                val snapshot = ThermalMonitor.getThermalSnapshot(
+                    context = applicationContext,
+                    preFetchedStats = loopStats
+                )
+                val lowEndState = LowEndModeManager.refresh(
+                    context = applicationContext,
+                    capabilityProfile = profile,
+                    deviceStats = loopStats
+                )
                 val isExpanded = mode == HudPollingMode.FULL_SIDEBAR
-                val isReduced = com.example.ui.components.isReducedMotionOrBatterySaverActive(applicationContext)
+                val isReduced = com.example.ui.components.isReducedMotionOrBatterySaverActive(applicationContext) ||
+                    lowEndState.reduceAnimations
                 val policy = AdaptivePolicyEngine.evaluate(
                     capabilityProfile = profile,
                     thermalSnapshot = snapshot,
-                    isLowMemory = isLowBatteryBackoff || isSystemLowMemory,
+                    isLowMemory = isLowBatteryBackoff || isSystemLowMemory || lowEndState.activeMemoryPressure,
                     availableRamGb = availMemory.toDouble(),
                     isSessionActive = true,
                     isHudExpanded = isExpanded,
-                    isReducedMotionActive = isReduced
+                    isReducedMotionActive = isReduced,
+                    lowEndModeActive = lowEndState.isActive
                 )
                 if (currentAdaptivePolicy != policy) {
                     currentAdaptivePolicy = policy
@@ -1893,6 +1940,7 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            LowEndModeManager.setTrimMemoryPressure(applicationContext, true)
             if (!isSystemLowMemory) {
                 isSystemLowMemory = true
                 com.example.ui.components.setThermalOrLowMemoryMotionSuppression(true)
@@ -1911,6 +1959,7 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         _verifiedForegroundPackage.value = null
         _pendingAimTrainerOnReturn.value = false
         isAimTrainerQueued = false
+        lastNotificationAssistKey = null
         collapseWindowJob?.cancel()
         collapseWindowJob = null
         brightnessWriteJob?.cancel()
@@ -1925,6 +1974,7 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         serviceScope.cancel()
         // Detach WindowManager & ComposeView while LifecycleRegistry is still valid
         detachOverlayViewsSafely()
+        windowManager = null
         stopForegroundSafely()
         try {
             if (lifecycleRegistry.currentState.isAtLeast(Lifecycle.State.RESUMED)) {

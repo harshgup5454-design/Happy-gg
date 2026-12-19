@@ -1419,17 +1419,89 @@ object DeviceControlEngine {
         } catch (_: Exception) { false }
     }
 
+    suspend fun applyAutoRotateWithBaseline(
+        context: Context,
+        database: GameBoostDatabase,
+        rotate: Int
+    ): Boolean = withContext(Dispatchers.IO) {
+        SystemSettingsLock.mutex.withLock {
+            val canWrite = try {
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.System.canWrite(context)
+            } catch (_: Exception) {
+                false
+            }
+            if (!canWrite) return@withLock false
+
+            val qbHandoff = QuickBoostEngine.consumeOriginalsForProfileHandoff(context)
+            val currentState = getCurrentControlState(context)
+            val existingTargets = readAppliedTargets(context)
+            val dao = database.deviceControlDao()
+            val existingSavedState = dao.getSavedSystemState()
+
+            val effectiveOrigAutoRotate = when {
+                existingSavedState != null && existingSavedState.originalAutoRotate != -1 ->
+                    existingSavedState.originalAutoRotate
+                qbHandoff?.autoRotateApplied == true && qbHandoff.origAutoRotate != -1 ->
+                    qbHandoff.origAutoRotate
+                else -> currentState.autoRotate
+            }
+
+            val ok = try {
+                putSystemInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, rotate)
+            } catch (_: Exception) {
+                false
+            }
+            if (!ok) return@withLock false
+
+            val now = System.currentTimeMillis()
+            val updatedBaseline = if (existingSavedState == null) {
+                SavedSystemStateEntity(
+                    id = "original_state",
+                    timestamp = now,
+                    originalBrightnessMode = if (qbHandoff?.brightnessApplied == true) qbHandoff.origBrightnessMode else -1,
+                    originalBrightnessLevel = if (qbHandoff?.brightnessApplied == true) qbHandoff.origBrightnessLevel else -1,
+                    originalScreenTimeoutMs = -1,
+                    originalAutoRotate = effectiveOrigAutoRotate,
+                    originalDndFilter = if (qbHandoff?.dndApplied == true) qbHandoff.origDndFilter else -1,
+                    appliedProfileName = "Command Center",
+                    lastAppliedTimestamp = now
+                )
+            } else {
+                existingSavedState.copy(
+                    originalAutoRotate = effectiveOrigAutoRotate,
+                    appliedProfileName = existingSavedState.appliedProfileName.ifBlank { "Command Center" },
+                    lastAppliedTimestamp = now
+                )
+            }
+            dao.saveSystemState(updatedBaseline)
+
+            saveAppliedTargets(
+                context = context,
+                brightnessMode = existingTargets.brightnessMode,
+                brightnessLevel = existingTargets.brightnessLevel,
+                timeoutMs = existingTargets.timeoutMs,
+                autoRotate = rotate,
+                dndFilter = existingTargets.dndFilter
+            )
+
+            if (SessionLifecycleMarker.getProfileBaselineOwner(context) == BaselineOwner.NONE) {
+                SessionLifecycleMarker.recordProfileBaselineOwner(context, BaselineOwner.GAME_PREPARATION)
+            }
+            true
+        }
+    }
+
     fun setScreenTimeout(context: Context, timeoutMs: Int): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.System.canWrite(context)) return false
         return try {
-            Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_OFF_TIMEOUT, timeoutMs)
+            putSystemInt(context.contentResolver, Settings.System.SCREEN_OFF_TIMEOUT, timeoutMs)
         } catch (_: Exception) { false }
     }
 
     fun setAutoRotate(context: Context, rotate: Int): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.System.canWrite(context)) return false
         return try {
-            Settings.System.putInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, rotate)
+            putSystemInt(context.contentResolver, Settings.System.ACCELEROMETER_ROTATION, rotate)
         } catch (_: Exception) { false }
     }
 

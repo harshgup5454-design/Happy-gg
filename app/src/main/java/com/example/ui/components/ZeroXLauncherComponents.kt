@@ -26,9 +26,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -39,9 +45,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.example.R
 import com.example.data.GameProfile
 import com.example.data.GameSpaceManager
+import com.example.data.ZeroXWorkloadCounters
 import com.example.ui.theme.*
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -142,83 +150,119 @@ fun ZeroXFeaturedGameHero(
     onQuickBoostClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
+    val suppressHeavyGraphics = rememberSuppressHeavyGraphics()
+    LaunchedEffect(suppressHeavyGraphics) {
+        if (suppressHeavyGraphics) {
+            ZeroXWorkloadCounters.lowEndBackdropBitmapsSkipped.incrementAndGet()
+        }
+    }
+    val featuredBannerRes = remember(featuredGame?.name, featuredGame?.packageName) {
+        if (featuredGame != null) {
+            ZeroXArtworkRegistry.resolveGameBannerResId(featuredGame) ?: ZeroXArtworkRegistry.BATTLE_CYAN
+        } else {
+            ZeroXArtworkRegistry.BATTLE_CYAN
+        }
+    }
+
+    // Outer non-clipping wrapper reserves 20dp headroom so the official ZeroX mascot naturally
+    // emerges ABOVE and PAST the top-right edge of the hero panel while buttons sit in front.
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 152.dp)
-            .testTag("dashboard_hero_banner"),
-        shape = RoundedCornerShape(18.dp),
-        color = SurfaceTitanium,
-        border = BorderStroke(1.dp, SurfaceTitaniumBorder.copy(alpha = 0.85f))
+            .testTag("dashboard_hero_banner")
     ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            // Atmospheric backdrop artwork inside matchParentSize() so raw drawable dimensions
-            // never inflate card height.
-            Box(modifier = Modifier.matchParentSize()) {
-                Image(
-                    painter = painterResource(
-                        id = if (featuredGame != null) R.drawable.img_gaming_arena_banner else R.drawable.img_esports_player_bg
-                    ),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    alignment = Alignment.CenterEnd,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .alpha(if (featuredGame != null) 0.44f else 0.72f)
+        // LAYER 0: Hero artwork panel surface (top = 20.dp reserves room so mascot hair emerges outside!)
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 20.dp)
+                .heightIn(min = 156.dp)
+                .align(Alignment.BottomCenter)
+                .zIndex(1f),
+            shape = RoundedCornerShape(24.dp),
+            color = Color(0xFF0E1320),
+            tonalElevation = 2.dp,
+            shadowElevation = 8.dp,
+            border = BorderStroke(
+                1.dp,
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.14f),
+                        Color.White.copy(alpha = 0.06f)
+                    )
                 )
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.horizontalGradient(
-                                0.0f to CanvasMidnight.copy(alpha = 0.96f),
-                                0.55f to CanvasMidnight.copy(alpha = 0.82f),
-                                1.0f to CanvasMidnight.copy(alpha = 0.35f)
-                            )
+            )
+        ) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                // Full-bleed atmospheric gaming backdrop inside matchParentSize()
+                Box(modifier = Modifier.matchParentSize()) {
+                    if (!suppressHeavyGraphics) {
+                        Image(
+                            painter = painterResource(id = featuredBannerRes),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            alignment = Alignment.CenterEnd,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .alpha(if (featuredGame != null) 0.54f else 0.62f)
                         )
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                0.0f to Color.Transparent,
-                                0.65f to CanvasMidnight.copy(alpha = 0.55f),
-                                1.0f to CanvasMidnight.copy(alpha = 0.94f)
-                            )
-                        )
-                )
-            }
-
-            if (featuredGame != null) {
-                val iconBitmap: ImageBitmap? = remember(featuredGame.packageName) {
-                    GameSpaceManager.getAppIcon(context, featuredGame.packageName)
-                }
-                val lastPlayed = remember(featuredGame.lastPlayedTimestamp) {
-                    formatLastPlayedLabel(featuredGame.lastPlayedTimestamp)
-                }
-                val metaLine = buildString {
-                    append(if (featuredGame.isInstalled) "Installed" else "Not installed")
-                    append(" · ")
-                    append(featuredGame.performanceMode.displayName)
-                    if (lastPlayed != null) {
-                        append(" · ")
-                        append(lastPlayed)
                     }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.horizontalGradient(
+                                    0.0f to Color(0xFF070C1A).copy(alpha = 0.96f),
+                                    0.48f to Color(0xFF070C1A).copy(alpha = 0.80f),
+                                    0.84f to Color(0xFF0B1F3A).copy(alpha = 0.34f),
+                                    1.0f to Color(0xFF0B1F3A).copy(alpha = 0.42f)
+                                )
+                            )
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    0.0f to Color.Transparent,
+                                    0.54f to Color(0xFF070C1A).copy(alpha = 0.48f),
+                                    1.0f to Color(0xFF070C1A).copy(alpha = 0.94f)
+                                )
+                            )
+                    )
                 }
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    // Subtle eyebrow + optional Live Session badge
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                if (featuredGame != null) {
+                    val iconBitmap: ImageBitmap? = remember(featuredGame.packageName) {
+                        GameSpaceManager.getAppIcon(context, featuredGame.packageName)
+                    }
+                    val lastPlayed = remember(featuredGame.lastPlayedTimestamp) {
+                        formatLastPlayedLabel(featuredGame.lastPlayedTimestamp)
+                    }
+                    val metaLine = buildString {
+                        append(if (featuredGame.isInstalled) "Installed" else "Not installed")
+                        append(" · ")
+                        append(featuredGame.performanceMode.displayName)
+                        if (lastPlayed != null) {
+                            append(" · ")
+                            append(lastPlayed)
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        // Subtle eyebrow + optional Live Session badge (cleared away from right mascot)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(end = 96.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -231,16 +275,15 @@ fun ZeroXFeaturedGameHero(
                             )
                             Text(
                                 text = if (isSessionActive) {
-                                    "SESSION LIVE · $formattedSessionTime"
+                                    "Live session · $formattedSessionTime"
                                 } else if (featuredGame.lastPlayedTimestamp > 0L) {
-                                    "CONTINUE PLAYING"
+                                    "Pick up where you left off"
                                 } else {
-                                    "FEATURED GAME"
+                                    "Up next"
                                 },
                                 color = if (isSessionActive) NeonGreen else MetallicSilverMuted,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 0.9.sp,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -263,10 +306,11 @@ fun ZeroXFeaturedGameHero(
                         }
                     }
 
-                    // Game artwork icon + crisp title + honest metadata
+                    // Game artwork icon + crisp title + honest metadata (cleared from right mascot)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(end = 104.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .clickable { onOpenDetails(featuredGame) },
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -319,121 +363,79 @@ fun ZeroXFeaturedGameHero(
                         }
                     }
 
-                    // Action row: Prominent Launch + Favorite + Details
+                    // Action row: Shaded 3D Launch trigger + Gunmetal Favorite & Details keycaps
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Button(
+                        ZeroXShadedButton(
+                            text = if (featuredGame.isInstalled) "Launch" else "Open Game",
+                            icon = Icons.Default.PlayArrow,
+                            tone = ZeroXButtonTone.CRIMSON_EMBER,
                             onClick = { onLaunchFeatured(featuredGame) },
+                            minHeight = 48.dp,
+                            bevelDepth = 3.5.dp,
+                            cornerRadius = 13.dp,
+                            fontSize = 14.5.sp,
                             modifier = Modifier
                                 .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("dashboard_featured_launch_button"),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = ZeroXAccent,
-                                contentColor = Color.White
-                            ),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.PlayArrow,
-                                contentDescription = null,
-                                modifier = Modifier.size(19.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (featuredGame.isInstalled) "Launch" else "Open Game",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                                .testTag("dashboard_featured_launch_button")
+                        )
 
-                        Surface(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { onToggleFavorite(featuredGame) }
-                                .semantics {
-                                    contentDescription = if (featuredGame.isFavorite) {
-                                        "Remove ${featuredGame.name} from favorites"
-                                    } else {
-                                        "Add ${featuredGame.name} to favorites"
-                                    }
-                                }
-                                .testTag("dashboard_featured_favorite_button"),
-                            shape = RoundedCornerShape(12.dp),
-                            color = SurfaceTitaniumElevated.copy(alpha = 0.92f),
-                            border = BorderStroke(
-                                1.dp,
-                                if (featuredGame.isFavorite) ZeroXAccentBright.copy(alpha = 0.65f) else SurfaceTitaniumBorder
-                            )
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = if (featuredGame.isFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                                    contentDescription = null,
-                                    tint = if (featuredGame.isFavorite) ZeroXAccentBright else MetallicSilver,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
+                        ZeroXShadedIconButton(
+                            icon = if (featuredGame.isFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                            contentDescription = if (featuredGame.isFavorite) {
+                                "Remove ${featuredGame.name} from favorites"
+                            } else {
+                                "Add ${featuredGame.name} to favorites"
+                            },
+                            isActive = featuredGame.isFavorite,
+                            activeAccent = ZeroXGoldHighlight,
+                            activeBevel = ZeroXGoldBevel,
+                            tint = MetallicSilver,
+                            onClick = { onToggleFavorite(featuredGame) },
+                            modifier = Modifier.testTag("dashboard_featured_favorite_button")
+                        )
 
-                        Surface(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { onOpenDetails(featuredGame) }
-                                .semantics { contentDescription = "Open ${featuredGame.name} details" }
-                                .testTag("dashboard_featured_details_button"),
-                            shape = RoundedCornerShape(12.dp),
-                            color = SurfaceTitaniumElevated.copy(alpha = 0.92f),
-                            border = BorderStroke(1.dp, SurfaceTitaniumBorder)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Info,
-                                    contentDescription = null,
-                                    tint = MetallicSilver,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
+                        ZeroXShadedIconButton(
+                            icon = Icons.Outlined.Info,
+                            contentDescription = "Open ${featuredGame.name} details",
+                            tint = MetallicSilver,
+                            onClick = { onOpenDetails(featuredGame) },
+                            modifier = Modifier.testTag("dashboard_featured_details_button")
+                        )
                     }
                 }
             } else {
-                // Clean empty-library launcher hero
+                // Clean empty-library launcher hero (cleared away from right mascot)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .padding(start = 16.dp, end = 108.dp, top = 14.dp, bottom = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = if (isSessionActive) "SESSION LIVE · $formattedSessionTime" else "GAMING LAUNCHER",
-                        color = if (isSessionActive) NeonGreen else ZeroXAccentBright,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 1.0.sp
+                        text = if (isSessionActive) "Live session · $formattedSessionTime" else "Your library",
+                        color = if (isSessionActive) NeonGreen else ZeroXAccentSoft,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium
                     )
                     Text(
-                        text = "Ready to Play",
+                        text = "Ready when you are",
                         fontFamily = SpaceGroteskFontFamily,
                         color = TextPrimary,
                         fontSize = 21.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.3).sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Add your installed games for 1-tap launch and focused sessions.",
-                        color = MetallicSilverMuted,
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
+                        text = "Pin the games you play most for faster launches and quieter sessions.",
+                        color = TextSecondary.copy(alpha = 0.92f),
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -441,43 +443,91 @@ fun ZeroXFeaturedGameHero(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Button(
+                        ZeroXShadedButton(
+                            text = "Add Game",
+                            icon = Icons.Default.Add,
+                            tone = ZeroXButtonTone.CRIMSON_EMBER,
+                            fullWidth = false,
+                            minHeight = 48.dp,
+                            bevelDepth = 3.dp,
+                            cornerRadius = 12.dp,
+                            horizontalPadding = 16.dp,
+                            fontSize = 13.5.sp,
                             onClick = onAddGamesClick,
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("dashboard_hero_add_game_button"),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = ZeroXAccent,
-                                contentColor = Color.White
-                            ),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Add Game", fontWeight = FontWeight.Bold, fontSize = 13.5.sp, maxLines = 1)
-                        }
-                        OutlinedButton(
+                            modifier = Modifier.testTag("dashboard_hero_add_game_button")
+                        )
+                        ZeroXShadedButton(
+                            text = "Quick Boost",
+                            icon = Icons.Default.FlashOn,
+                            tone = ZeroXButtonTone.STEEL_DARK,
+                            fullWidth = false,
+                            minHeight = 48.dp,
+                            bevelDepth = 3.dp,
+                            cornerRadius = 12.dp,
+                            horizontalPadding = 13.dp,
+                            fontSize = 12.5.sp,
                             onClick = onQuickBoostClick,
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("dashboard_hero_quick_boost_button"),
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, SurfaceTitaniumBorderBright),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.FlashOn,
-                                contentDescription = null,
-                                tint = MetallicSilver,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Quick Boost", color = TextPrimary, fontSize = 12.5.sp, maxLines = 1)
-                        }
+                            modifier = Modifier.testTag("dashboard_hero_quick_boost_button")
+                        )
                     }
                 }
             }
+        }
+        }
+
+        // LAYER 1: Subtle crimson radial lighting aura right behind emerging mascot silhouette
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .size(width = 142.dp, height = 164.dp)
+                .offset(x = 8.dp, y = 2.dp)
+                .zIndex(2f)
+                .drawBehind {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                ZeroXAccent.copy(alpha = 0.28f),
+                                ZeroXCyan.copy(alpha = 0.08f),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.56f, size.height * 0.42f),
+                            radius = size.width * 0.54f
+                        ),
+                        radius = size.width * 0.54f,
+                        center = Offset(size.width * 0.56f, size.height * 0.42f)
+                    )
+                }
+        )
+
+        // LAYER 2: Official ZeroX mascot cutout emerging cleanly past top-right hero panel border
+        // True alpha DstIn fade tucks lower torso smoothly behind the Launch button lane.
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .offset(x = 4.dp, y = 0.dp)
+                .size(width = 122.dp, height = 148.dp)
+                .zIndex(2f)
+        ) {
+            Image(
+                painter = painterResource(id = ZeroXArtworkRegistry.MASCOT_BUST_CUTOUT),
+                contentDescription = "Official ZeroX Mascot",
+                contentScale = ContentScale.Fit,
+                alignment = Alignment.BottomCenter,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                0.0f to Color.Black,
+                                0.72f to Color.Black,
+                                1.0f to Color.Transparent
+                            ),
+                            blendMode = BlendMode.DstIn
+                        )
+                    }
+            )
         }
     }
 }
@@ -662,31 +712,36 @@ fun ZeroXLauncherLibrarySection(
             ) {
                 items(LauncherGameFilter.entries, key = { it.name }) { filter ->
                     val isSelected = selectedFilter == filter
-                    Surface(
+                    Box(
                         modifier = Modifier
-                            .heightIn(min = 36.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { selectedFilter = filter }
-                            .testTag("launcher_filter_${filter.tagSuffix}"),
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isSelected) ZeroXAccent.copy(alpha = 0.20f) else SurfaceTitanium,
-                        border = BorderStroke(
-                            1.dp,
-                            if (isSelected) ZeroXAccentBright.copy(alpha = 0.72f) else SurfaceTitaniumBorder
-                        )
-                    ) {
-                        Box(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = filter.label,
-                                color = if (isSelected) TextPrimary else MetallicSilverMuted,
-                                fontSize = 11.5.sp,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                maxLines = 1
+                            .heightIn(min = 38.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(if (isSelected) ZeroXLaunchBevel else ZeroXKeycapBevel)
+                            .padding(bottom = 2.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(
+                                if (isSelected) {
+                                    Brush.verticalGradient(
+                                        colors = listOf(ZeroXLaunchTop, ZeroXLaunchMid, ZeroXLaunchBottom)
+                                    )
+                                } else {
+                                    Brush.verticalGradient(
+                                        colors = listOf(Color(0xFF1A2233), Color(0xFF111726))
+                                    )
+                                }
                             )
-                        }
+                            .clickable { selectedFilter = filter }
+                            .padding(horizontal = 14.dp, vertical = 7.dp)
+                            .testTag("launcher_filter_${filter.tagSuffix}"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = filter.label,
+                            color = if (isSelected) Color.White else MetallicSilverMuted,
+                            fontSize = 12.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
+                        )
                     }
                 }
             }
@@ -746,15 +801,17 @@ fun ZeroXLauncherLibrarySection(
                             )
                         }
                     }
-                    Button(
-                        onClick = onNavigateToGamingSpace,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = ZeroXAccent),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
-                    ) {
-                        Text("Add Games", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
+                    ZeroXShadedButton(
+                        text = "Add Games",
+                        tone = ZeroXButtonTone.CRIMSON_EMBER,
+                        fullWidth = false,
+                        minHeight = 48.dp,
+                        bevelDepth = 3.dp,
+                        cornerRadius = 12.dp,
+                        horizontalPadding = 14.dp,
+                        fontSize = 12.5.sp,
+                        onClick = onNavigateToGamingSpace
+                    )
                 }
             }
         } else if (filteredGames.isEmpty()) {
@@ -798,59 +855,47 @@ fun ZeroXLauncherLibrarySection(
                 }
             }
         } else {
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(end = 4.dp)
+            val gridGames = filteredGames.take(12)
+            val rows = gridGames.chunked(2)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("launcher_games_fixed_grid"),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(filteredGames.take(12), key = { it.id }) { game ->
-                    LauncherGamePosterCard(
-                        game = game,
-                        context = context,
-                        onLaunch = { onLaunchGame(game) },
-                        onOpenDetails = { onOpenGameDetails(game) },
-                        onToggleFavorite = { onToggleFavorite(game) }
-                    )
-                }
-
-                item(key = "add_game_tile") {
-                    Surface(
-                        modifier = Modifier
-                            .size(width = 114.dp, height = 136.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable(onClick = onNavigateToGamingSpace)
-                            .testTag("dashboard_add_game_card"),
-                        shape = RoundedCornerShape(16.dp),
-                        color = SurfaceTitanium,
-                        border = BorderStroke(1.dp, SurfaceTitaniumBorder)
+                rows.forEach { rowGames ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.fillMaxSize(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = SurfaceTitaniumElevated,
-                                modifier = Modifier.size(38.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.Add,
-                                        contentDescription = "Add Game",
-                                        tint = MetallicSilver,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = "Add Game",
-                                color = MetallicSilver,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1
+                        rowGames.forEach { game ->
+                            LauncherGamePosterCard(
+                                game = game,
+                                context = context,
+                                onLaunch = { onLaunchGame(game) },
+                                onOpenDetails = { onOpenGameDetails(game) },
+                                onToggleFavorite = { onToggleFavorite(game) },
+                                modifier = Modifier.weight(1f)
                             )
                         }
+                        if (rowGames.size == 1) {
+                            LauncherAddGameGridTile(
+                                onClick = onNavigateToGamingSpace,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+                if (gridGames.size % 2 == 0) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        LauncherAddGameGridTile(
+                            onClick = onNavigateToGamingSpace,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
                     }
                 }
             }
@@ -859,153 +904,237 @@ fun ZeroXLauncherLibrarySection(
 }
 
 @Composable
+private fun LauncherAddGameGridTile(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .height(194.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .testTag("dashboard_add_game_card"),
+        shape = RoundedCornerShape(18.dp),
+        color = Color(0xFF101521),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(ZeroXCyan.copy(alpha = 0.08f), Color.Transparent)
+                    )
+                ),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = ZeroXCyan.copy(alpha = 0.18f),
+                border = BorderStroke(1.dp, ZeroXCyan.copy(alpha = 0.55f)),
+                modifier = Modifier.size(48.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = "Add Game",
+                        tint = ZeroXCyan,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "Add Game",
+                color = TextPrimary,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = "Browse installed apps",
+                color = TextSecondary,
+                fontSize = 11.sp,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+/**
+ * Stacked gaming poster card: unobstructed top artwork banner (zero text or icons blocking
+ * Free Fire / COD:M / PUBG logos) paired with a crisp navy info footer below.
+ */
+@Composable
 private fun LauncherGamePosterCard(
     game: GameProfile,
     context: Context,
     onLaunch: () -> Unit,
     onOpenDetails: () -> Unit,
-    onToggleFavorite: () -> Unit
+    onToggleFavorite: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val iconBitmap: ImageBitmap? = remember(game.packageName) {
-        GameSpaceManager.getAppIcon(context, game.packageName)
-    }
     val lastPlayed = remember(game.lastPlayedTimestamp) {
         formatLastPlayedLabel(game.lastPlayedTimestamp)
     }
-    val subtitle = lastPlayed ?: if (game.isInstalled) "Installed" else "Not installed"
+    val statusBadge = lastPlayed ?: if (game.isInstalled) "Installed" else "Saved"
+    val fallback = remember(game.name, game.packageName) {
+        ZeroXArtworkRegistry.resolveFallbackStyle(game.name, game.packageName)
+    }
+    val hasArtwork = remember(game.name, game.packageName) {
+        ZeroXArtworkRegistry.resolveGameBannerResId(game) != null
+    }
+    val accentColor = when {
+        game.isFavorite -> ZeroXAmberBright
+        hasArtwork -> ZeroXCyan
+        else -> fallback.accent
+    }
 
     Surface(
-        modifier = Modifier
-            .size(width = 114.dp, height = 136.dp)
-            .clip(RoundedCornerShape(16.dp))
+        modifier = modifier
+            .height(194.dp)
+            .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onLaunch)
             .testTag("dashboard_game_card_${game.id}"),
-        shape = RoundedCornerShape(16.dp),
-        color = SurfaceTitaniumElevated,
+        shape = RoundedCornerShape(18.dp),
+        color = Color(0xFF101521),
         border = BorderStroke(
             1.dp,
-            if (game.isFavorite) ZeroXAccent.copy(alpha = 0.45f) else SurfaceTitaniumBorder
+            if (game.isFavorite) ZeroXAmber.copy(alpha = 0.48f) else Color.White.copy(alpha = 0.09f)
         )
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            if (iconBitmap != null) {
-                Image(
-                    bitmap = iconBitmap,
-                    contentDescription = game.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(SurfaceTitaniumElevated, CanvasMidnightDeep)
-                            )
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.SportsEsports,
-                        contentDescription = game.name,
-                        tint = MetallicSilverMuted,
-                        modifier = Modifier
-                            .padding(bottom = 20.dp)
-                            .size(34.dp)
-                    )
-                }
-            }
-
-            // Bottom gradient scrim for razor-sharp game title & subtitle
-            Box(
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Unobstructed full-clarity game banner artwork (no overlaid icons or titles)
+            ZeroXGameArtworkBox(
+                name = game.name,
+                packageName = game.packageName,
+                cornerRadius = 0,
                 modifier = Modifier
-                    .matchParentSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to CanvasMidnight.copy(alpha = 0.28f),
-                            0.45f to Color.Transparent,
-                            0.72f to CanvasMidnight.copy(alpha = 0.78f),
-                            1.0f to CanvasMidnight.copy(alpha = 0.96f)
-                        )
-                    )
+                    .fillMaxWidth()
+                    .height(104.dp)
             )
 
-            // Top row: subtle favorite toggle & details info button
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .padding(6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .background(CanvasMidnight.copy(alpha = 0.68f))
-                        .clickable(onClick = onToggleFavorite)
-                        .semantics {
-                            contentDescription = if (game.isFavorite) {
-                                "Unfavorite ${game.name}"
-                            } else {
-                                "Favorite ${game.name}"
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (game.isFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                        contentDescription = null,
-                        tint = if (game.isFavorite) ZeroXAccentBright else MetallicSilverMuted,
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
+            HorizontalDivider(
+                thickness = 1.dp,
+                color = accentColor.copy(alpha = 0.28f)
+            )
 
-                Box(
-                    modifier = Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .background(CanvasMidnight.copy(alpha = 0.68f))
-                        .clickable(onClick = onOpenDetails)
-                        .semantics { contentDescription = "${game.name} details" }
-                        .testTag("dashboard_game_detail_${game.id}"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Info,
-                        contentDescription = null,
-                        tint = MetallicSilver,
-                        modifier = Modifier.size(14.dp)
-                    )
-                }
-            }
-
-            // Bottom pinned title + honest status/recency subtitle
+            // Crisp navy footer with game name, real status badge, and 48dp Favorite/Info actions
             Column(
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(1.dp)
+                    .weight(1f)
+                    .padding(start = 10.dp, end = 2.dp, top = 7.dp, bottom = 2.dp),
+                verticalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = game.name,
-                    color = TextPrimary,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Start
-                )
-                Text(
-                    text = subtitle,
-                    color = MetallicSilverMuted,
-                    fontSize = 9.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = game.name,
+                        color = TextPrimary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Start,
+                        modifier = Modifier.padding(end = 8.dp)
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(if (game.isInstalled) ZeroXEmeraldBright else ZeroXAmberBright)
+                        )
+                        Text(
+                            text = "$statusBadge · ${game.fpsLock} FPS",
+                            color = TextSecondary,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Shaded miniature Play pill CTA
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(ZeroXLaunchBevel)
+                            .padding(bottom = 2.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(ZeroXLaunchTop, ZeroXLaunchMid, ZeroXLaunchBottom)
+                                )
+                            )
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "Play",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = onToggleFavorite,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .semantics {
+                                    contentDescription = if (game.isFavorite) {
+                                        "Unfavorite ${game.name}"
+                                    } else {
+                                        "Favorite ${game.name}"
+                                    }
+                                }
+                        ) {
+                            Icon(
+                                imageVector = if (game.isFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                                contentDescription = null,
+                                tint = if (game.isFavorite) ZeroXAmberBright else TextMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onOpenDetails,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .semantics { contentDescription = "${game.name} details" }
+                                .testTag("dashboard_game_detail_${game.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Info,
+                                contentDescription = null,
+                                tint = TextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
     }

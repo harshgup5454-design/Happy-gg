@@ -17,16 +17,16 @@ import androidx.core.view.WindowCompat
 private val DarkColorScheme = darkColorScheme(
     primary = ZeroXAccentBright,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFF2A0C16),
+    primaryContainer = Color(0xFF331121),
     onPrimaryContainer = ZeroXAccentSoft,
-    secondary = MetallicSilver,
-    onSecondary = Color(0xFF0A0C12),
-    secondaryContainer = SurfaceTitaniumElevated,
-    onSecondaryContainer = MetallicSilver,
-    tertiary = NeonGreen,
-    onTertiary = Color(0xFF031A12),
-    tertiaryContainer = SurfaceTitaniumVariant,
-    onTertiaryContainer = SuccessGreenBright,
+    secondary = ZeroXCyan,
+    onSecondary = Color(0xFF031922),
+    secondaryContainer = Color(0xFF102A3D),
+    onSecondaryContainer = ZeroXCyanBright,
+    tertiary = ZeroXEmerald,
+    onTertiary = Color(0xFF032117),
+    tertiaryContainer = Color(0xFF0D2B24),
+    onTertiaryContainer = ZeroXEmeraldBright,
     background = CanvasMidnight,
     onBackground = TextPrimary,
     surface = SurfaceTitanium,
@@ -41,10 +41,10 @@ private val DarkColorScheme = darkColorScheme(
 
 val GameBoostShapes = Shapes(
     extraSmall = RoundedCornerShape(10.dp),
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(20.dp),
-    extraLarge = RoundedCornerShape(24.dp)
+    small = RoundedCornerShape(14.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(22.dp),
+    extraLarge = RoundedCornerShape(26.dp)
 )
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {

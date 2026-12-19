@@ -12,7 +12,7 @@ import android.os.PowerManager
 import android.os.StatFs
 import android.view.Display
 import android.view.WindowManager
-import java.util.Locale
+import kotlin.math.roundToInt
 
 data class DeviceStats(
     val totalMemoryGb: Float = 0f,
@@ -60,6 +60,25 @@ object DeviceMonitor {
     private const val STORAGE_CACHE_TTL_MS = 5L * 60L * 1000L
     internal const val THERMAL_HEADROOM_MIN_INTERVAL_MS = 10_000L
     private const val THERMAL_HEADROOM_UNSUPPORTED_NAN_THRESHOLD = 2
+    private const val BYTES_PER_GB = 1024f * 1024f * 1024f
+
+    private val BATTERY_INTENT_FILTER = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+    private val CACHED_CPU_MODEL: String = Build.HARDWARE.ifEmpty { "ARMv8-A" }
+    private val CACHED_CPU_BOARD: String = Build.BOARD.ifEmpty { "Generic Board" }
+    private val CACHED_DEVICE_MODEL: String = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
+    private val CACHED_SUPPORTED_ABIS: String = Build.SUPPORTED_ABIS.joinToString(", ")
+    private val CACHED_CPU_CORES: Int = Runtime.getRuntime().availableProcessors()
+
+    @Volatile
+    private var cachedDisplayModeId: Int = Int.MIN_VALUE
+    @Volatile
+    private var cachedDisplayResolution: String = "Unavailable"
+
+    private fun round1(value: Float): Float =
+        if (value.isFinite()) (value * 10f).roundToInt() / 10f else 0f
+
+    private fun round2(value: Float): Float =
+        if (value.isFinite()) (value * 100f).roundToInt() / 100f else 0f
 
     internal enum class ThermalHeadroomSupportState {
         UNKNOWN,
@@ -209,8 +228,8 @@ object DeviceMonitor {
                 val totalBlocks = stat.blockCountLong
                 val availableBlocks = stat.availableBlocksLong
 
-                totalStorageGb = (totalBlocks * blockSize) / (1024f * 1024f * 1024f)
-                availStorageGb = (availableBlocks * blockSize) / (1024f * 1024f * 1024f)
+                totalStorageGb = (totalBlocks * blockSize) / BYTES_PER_GB
+                availStorageGb = (availableBlocks * blockSize) / BYTES_PER_GB
                 val usedStorageGb = totalStorageGb - availStorageGb
                 storageUsagePercent = if (totalStorageGb > 0f) ((usedStorageGb / totalStorageGb) * 100).toInt() else 0
             } catch (_: Exception) {}
@@ -243,7 +262,7 @@ object DeviceMonitor {
                 val headroom = thermalHeadroomProviderForTesting?.invoke(powerManager, 30)
                     ?: powerManager.getThermalHeadroom(30)
                 if (!headroom.isNaN() && headroom.isFinite() && headroom >= 0f) {
-                    val rounded = String.format(Locale.US, "%.2f", headroom).toFloat()
+                    val rounded = round2(headroom)
                     consecutiveUnthrottledNaNCount = 0
                     thermalHeadroomSupportState = ThermalHeadroomSupportState.SUPPORTED
                     cachedThermalHeadroom = rounded
@@ -294,9 +313,9 @@ object DeviceMonitor {
         if (activityManager != null) {
             try {
                 activityManager.getMemoryInfo(memInfo)
-                totalMemGb = memInfo.totalMem / (1024f * 1024f * 1024f)
-                availMemGb = memInfo.availMem / (1024f * 1024f * 1024f)
-                thresholdMemGb = memInfo.threshold / (1024f * 1024f * 1024f)
+                totalMemGb = memInfo.totalMem / BYTES_PER_GB
+                availMemGb = memInfo.availMem / BYTES_PER_GB
+                thresholdMemGb = memInfo.threshold / BYTES_PER_GB
                 isLowMem = memInfo.lowMemory
             } catch (_: Exception) {}
         }
@@ -305,7 +324,7 @@ object DeviceMonitor {
 
         // Battery Monitoring via BatteryManager (sticky system broadcast)
         val batteryIntent = try {
-            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            context.registerReceiver(null, BATTERY_INTENT_FILTER)
         } catch (_: Exception) {
             null
         }
@@ -389,10 +408,16 @@ object DeviceMonitor {
             val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
             val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
             if (display != null) {
-                refreshRate = display.mode?.refreshRate ?: display.refreshRate
                 val mode = display.mode
+                refreshRate = mode?.refreshRate ?: display.refreshRate
                 if (mode != null && mode.physicalWidth > 0 && mode.physicalHeight > 0) {
-                    resolution = "${mode.physicalWidth}x${mode.physicalHeight}"
+                    if (mode.modeId == cachedDisplayModeId && cachedDisplayResolution != "Unavailable") {
+                        resolution = cachedDisplayResolution
+                    } else {
+                        resolution = "${mode.physicalWidth}x${mode.physicalHeight}"
+                        cachedDisplayModeId = mode.modeId
+                        cachedDisplayResolution = resolution
+                    }
                 }
             } else {
                 val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
@@ -411,33 +436,33 @@ object DeviceMonitor {
         }
 
         return DeviceStats(
-            totalMemoryGb = String.format(Locale.US, "%.1f", totalMemGb).toFloat(),
-            availableMemoryGb = String.format(Locale.US, "%.1f", availMemGb).toFloat(),
+            totalMemoryGb = round1(totalMemGb),
+            availableMemoryGb = round1(availMemGb),
             memoryUsagePercent = memUsagePercent,
             isLowMemory = isLowMem,
-            memoryThresholdGb = String.format(Locale.US, "%.1f", thresholdMemGb).toFloat(),
+            memoryThresholdGb = round1(thresholdMemGb),
             batteryLevelPercent = batteryPct,
             isCharging = isCharging,
             batteryTemperatureC = if (batteryTemp > 0f) batteryTemp else 0f,
             batteryHealth = batteryHealth,
             powerSource = powerSource,
             isPowerSaveMode = isPowerSaveMode,
-            totalStorageGb = String.format(Locale.US, "%.1f", totalStorageGb).toFloat(),
-            availableStorageGb = String.format(Locale.US, "%.1f", availStorageGb).toFloat(),
+            totalStorageGb = round1(totalStorageGb),
+            availableStorageGb = round1(availStorageGb),
             storageUsagePercent = storageUsagePercent,
-            cpuModel = Build.HARDWARE.ifEmpty { "ARMv8-A" },
-            cpuBoard = Build.BOARD.ifEmpty { "Generic Board" },
-            deviceModel = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}",
+            cpuModel = CACHED_CPU_MODEL,
+            cpuBoard = CACHED_CPU_BOARD,
+            deviceModel = CACHED_DEVICE_MODEL,
             androidVersion = Build.VERSION.RELEASE,
             sdkInt = Build.VERSION.SDK_INT,
-            cpuCores = Runtime.getRuntime().availableProcessors(),
-            supportedAbis = Build.SUPPORTED_ABIS.joinToString(", "),
+            cpuCores = CACHED_CPU_CORES,
+            supportedAbis = CACHED_SUPPORTED_ABIS,
             powerManagerThermalStatus = thermalStatusDesc,
             powerManagerThermalStatusCode = thermalStatusCode,
             isThermalStatusSupported = isThermalStatusSupported,
             thermalHeadroom = thermalHeadroom,
             isThermalHeadroomSupported = isThermalHeadroomSupported,
-            displayRefreshRate = String.format(Locale.US, "%.0f", refreshRate).toFloat(),
+            displayRefreshRate = if (refreshRate.isFinite()) refreshRate.roundToInt().toFloat() else 60f,
             screenResolution = resolution
         )
     }

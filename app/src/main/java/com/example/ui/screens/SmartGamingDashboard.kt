@@ -129,14 +129,28 @@ fun SmartGamingDashboard(
                 }
             }
 
+            item {
+                ZeroXLayeredMascotPanel(
+                    eyebrow = "Autopilot",
+                    title = "Adapt automatically",
+                    message = "Pick how you want games to run — cooler battery, smoother pacing, or fewer alerts — and ZeroX handles it when you launch.",
+                    placement = ZeroXMascotPlacement.LEFT_FULL_STANCE,
+                    accentColor = ZeroXVioletBright,
+                    secondaryAccent = ZeroXCyan,
+                    backgroundResId = ZeroXArtworkRegistry.BATTLE_CYAN,
+                    dismissibleKey = ZeroXGuidanceTips.KEY_SMART_GAMING,
+                    testTagName = "mascot_guidance_smart_gaming"
+                )
+            }
+
             // Autopilot Master Switch Hero Card
             item {
                 GameBoostHeroCard(
-                    accentStart = ZeroXAccentBright,
-                    accentEnd = MetallicSilver,
-                    backgroundResId = R.drawable.img_gaming_arena_banner,
+                    accentStart = ZeroXVioletBright,
+                    accentEnd = ZeroXCyan,
+                    backgroundResId = ZeroXArtworkRegistry.BATTLE_CYAN,
                     rightAlignedArtwork = true,
-                    artworkAspectRatio = 16f / 9f,
+                    artworkAspectRatio = 1f,
                     contentPadding = PaddingValues(16.dp)
                 ) {
                     Row(

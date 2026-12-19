@@ -39,10 +39,14 @@ object GameSpaceManager {
     // Bounded, thread-safe in-memory icon cache scaled dynamically by device RAM tier.
     private val iconCache = object : LruCache<String, ImageBitmap>(MAX_CACHED_ICONS_STANDARD) {}
 
+    @Volatile
+    private var cachedTotalMemIsLow: Boolean? = null
+
     /**
      * Releases all cached app icon bitmaps (invoked on ON_STOP, memory trim, and before No-HUD launch).
      */
     fun clearIconCache() {
+        cachedTotalMemIsLow = null
         synchronized(iconCache) {
             iconCache.evictAll()
         }
@@ -62,9 +66,15 @@ object GameSpaceManager {
             } else if (am.isLowRamDevice) {
                 true
             } else {
-                val memInfo = ActivityManager.MemoryInfo()
-                am.getMemoryInfo(memInfo)
-                memInfo.totalMem in 1L..LOW_RAM_TOTAL_BYTES_THRESHOLD
+                cachedTotalMemIsLow ?: run {
+                    val memInfo = ActivityManager.MemoryInfo()
+                    am.getMemoryInfo(memInfo)
+                    val totalLow = memInfo.totalMem in 1L..LOW_RAM_TOTAL_BYTES_THRESHOLD
+                    if (memInfo.totalMem > 0L) {
+                        cachedTotalMemIsLow = totalLow
+                    }
+                    totalLow
+                }
             }
         } catch (_: Exception) {
             false

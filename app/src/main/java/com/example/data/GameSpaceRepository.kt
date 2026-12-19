@@ -37,8 +37,10 @@ class GameSpaceRepository(context: Context) {
     suspend fun initializeDefaultsIfNeeded() {
         val existing = dao.getAllGameProfiles()
         if (existing.isEmpty()) {
-            for (profile in GameProfilesRepository.getDefaultProfiles()) {
-                dao.insertGameProfile(GameProfileEntity.fromDomain(profile))
+            val entities = GameProfilesRepository.getDefaultProfiles().map { GameProfileEntity.fromDomain(it) }
+            if (entities.isNotEmpty()) {
+                dao.insertGameProfiles(entities)
+                ZeroXWorkloadCounters.dbBatchedProfileTransactions.incrementAndGet()
             }
         }
         val persistedNet = networkDao.getHistory()
@@ -49,6 +51,12 @@ class GameSpaceRepository(context: Context) {
 
     suspend fun saveProfile(profile: GameProfile) {
         dao.insertGameProfile(GameProfileEntity.fromDomain(profile))
+    }
+
+    suspend fun saveProfilesBatch(profiles: List<GameProfile>) {
+        if (profiles.isEmpty()) return
+        dao.insertGameProfiles(profiles.map { GameProfileEntity.fromDomain(it) })
+        ZeroXWorkloadCounters.dbBatchedProfileTransactions.incrementAndGet()
     }
 
     suspend fun deleteProfile(id: String) {

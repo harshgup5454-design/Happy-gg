@@ -26,10 +26,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,6 +63,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.ZeroXWorkloadCounters
 import com.example.ui.theme.*
 
 /**
@@ -111,8 +114,102 @@ fun ZeroXLogoMark(
 }
 
 /**
- * Midnight black canvas with restrained crimson tactical ambient depth
- * and lightweight titanium blueprint grid lines.
+ * Official ZeroX Mascot Character Portrait in tactical red/black esports styling.
+ */
+@Composable
+fun ZeroXMascotImage(
+    modifier: Modifier = Modifier,
+    contentDescription: String? = "ZeroX Mascot Character",
+    fullBody: Boolean = false,
+    accentBorderColor: Color = ZeroXAccentBright
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        color = Color.Black,
+        border = BorderStroke(1.5.dp, accentBorderColor.copy(alpha = 0.72f))
+    ) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painterResource(
+                    id = if (fullBody) ZeroXArtworkRegistry.MASCOT_FULL else ZeroXArtworkRegistry.MASCOT_PORTRAIT
+                ),
+                contentDescription = contentDescription,
+                contentScale = if (fullBody) ContentScale.Fit else ContentScale.Crop,
+                alignment = Alignment.TopCenter,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
+}
+
+/**
+ * Contextual Character Guidance Banner featuring the official ZeroX mascot character.
+ */
+@Composable
+fun ZeroXCharacterGuidanceBanner(
+    modifier: Modifier = Modifier,
+    message: String,
+    title: String = "ZeroX Guide",
+    accentColor: Color = ZeroXAccentBright,
+    onDismiss: (() -> Unit)? = null
+) {
+    GameBoostSurfaceCard(
+        modifier = modifier.fillMaxWidth(),
+        containerColor = SurfaceTitanium,
+        borderColor = accentColor.copy(alpha = 0.50f),
+        hudCornerAccent = accentColor,
+        contentPadding = PaddingValues(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ZeroXMascotImage(
+                modifier = Modifier.size(52.dp),
+                accentBorderColor = accentColor
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    fontSize = 11.5.sp
+                )
+            }
+            if (onDismiss != null) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = "Dismiss guidance",
+                        tint = TextMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Deep navy & midnight charcoal gaming canvas with balanced crimson, electric cyan,
+ * and subtle royal violet ambient accents — lightweight and vibrant without heavy blur.
  */
 @Composable
 fun GameBoostAppBackground(
@@ -126,43 +223,62 @@ fun GameBoostAppBackground(
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
+                        Color(0xFF0A1122),
                         CanvasMidnight,
-                        Color(0xFF090A0E),
                         CanvasMidnightDeep
                     )
                 )
             )
             .drawBehind {
-                // Restrained crimson top-right ambient rim light
+                // Balanced top-right electric cyan gaming rim
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            ZeroXAccent.copy(alpha = 0.13f),
-                            ZeroXAccentDeep.copy(alpha = 0.04f),
+                            ZeroXCyan.copy(alpha = 0.11f),
+                            ZeroXBlue.copy(alpha = 0.04f),
                             Color.Transparent
                         ),
-                        center = Offset(size.width * 0.80f, size.height * 0.04f),
-                        radius = size.width * 0.85f
+                        center = Offset(size.width * 0.88f, size.height * 0.06f),
+                        radius = size.width * 0.72f
                     ),
-                    radius = size.width * 0.85f,
-                    center = Offset(size.width * 0.80f, size.height * 0.04f)
+                    radius = size.width * 0.72f,
+                    center = Offset(size.width * 0.88f, size.height * 0.06f)
                 )
-                // Subtle lower-left charcoal depth wash
+                // Warm crimson ZeroX brand wash on upper-left
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            ZeroXAccentDeep.copy(alpha = 0.06f),
+                            ZeroXAccent.copy(alpha = 0.10f),
                             Color.Transparent
                         ),
-                        center = Offset(size.width * 0.12f, size.height * 0.36f),
-                        radius = size.width * 0.60f
+                        center = Offset(size.width * 0.10f, size.height * 0.18f),
+                        radius = size.width * 0.65f
                     ),
-                    radius = size.width * 0.60f,
-                    center = Offset(size.width * 0.12f, size.height * 0.36f)
+                    radius = size.width * 0.65f,
+                    center = Offset(size.width * 0.10f, size.height * 0.18f)
+                )
+                // Subtle royal violet depth near bottom
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            ZeroXViolet.copy(alpha = 0.07f),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.50f, size.height * 0.86f),
+                        radius = size.width * 0.78f
+                    ),
+                    radius = size.width * 0.78f,
+                    center = Offset(size.width * 0.50f, size.height * 0.86f)
                 )
             }
     ) {
-        if (showCharacterBackdrop) {
+        val suppressHeavyGraphics = rememberSuppressHeavyGraphics()
+        LaunchedEffect(showCharacterBackdrop, suppressHeavyGraphics) {
+            if (showCharacterBackdrop && suppressHeavyGraphics) {
+                ZeroXWorkloadCounters.lowEndBackdropBitmapsSkipped.incrementAndGet()
+            }
+        }
+        if (showCharacterBackdrop && !suppressHeavyGraphics) {
             Image(
                 painter = painterResource(id = R.drawable.img_esports_player_bg),
                 contentDescription = null,
@@ -372,13 +488,15 @@ fun GameBoostSurfaceCard(
                                 brush = Brush.horizontalGradient(
                                     colors = listOf(
                                         Color.Transparent,
-                                        hudCornerAccent.copy(alpha = 0.55f),
+                                        Color.White.copy(alpha = 0.16f),
+                                        hudCornerAccent.copy(alpha = 0.28f),
+                                        Color.White.copy(alpha = 0.12f),
                                         Color.Transparent
                                     )
                                 ),
-                                start = Offset(size.width * 0.14f, 0.75.dp.toPx()),
-                                end = Offset(size.width * 0.86f, 0.75.dp.toPx()),
-                                strokeWidth = 1.5.dp.toPx(),
+                                start = Offset(size.width * 0.10f, 0.75.dp.toPx()),
+                                end = Offset(size.width * 0.90f, 0.75.dp.toPx()),
+                                strokeWidth = 1.dp.toPx(),
                                 cap = StrokeCap.Round
                             )
                         }
@@ -430,8 +548,14 @@ fun GameBoostHeroCard(
             )
         )
     ) {
+        val suppressHeavyGraphics = rememberSuppressHeavyGraphics()
+        LaunchedEffect(backgroundResId, suppressHeavyGraphics) {
+            if (backgroundResId != null && suppressHeavyGraphics) {
+                ZeroXWorkloadCounters.lowEndBackdropBitmapsSkipped.incrementAndGet()
+            }
+        }
         Box(modifier = Modifier.fillMaxWidth()) {
-            if (backgroundResId != null) {
+            if (backgroundResId != null && !suppressHeavyGraphics) {
                 if (rightAlignedArtwork) {
                     Box(modifier = Modifier.matchParentSize()) {
                         Image(
@@ -651,51 +775,67 @@ fun <T> ZeroXSegmentedControl(
     val reducedMotion = rememberReducedMotionEnabled()
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = GlassSteel,
-        border = BorderStroke(1.dp, SurfaceTitaniumBorder)
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xFF0A0F1A),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             options.forEach { (item, label) ->
                 val isSelected = item == selected
-                val bgColor by animateColorAsState(
-                    targetValue = if (isSelected) accentColor.copy(alpha = 0.22f) else Color.Transparent,
-                    animationSpec = if (reducedMotion) tween(0) else tween(160),
-                    label = "seg_bg"
-                )
-                val borderColor by animateColorAsState(
-                    targetValue = if (isSelected) accentColor.copy(alpha = 0.65f) else Color.Transparent,
-                    animationSpec = if (reducedMotion) tween(0) else tween(160),
-                    label = "seg_border"
-                )
-                Surface(
+                Box(
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 38.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .clickable { onSelect(item) },
-                    shape = RoundedCornerShape(9.dp),
-                    color = bgColor,
-                    border = if (isSelected) BorderStroke(1.dp, borderColor) else null
-                ) {
-                    Box(
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (isSelected) TextPrimary else TextSecondary,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                        .heightIn(min = 40.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (isSelected) {
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        accentColor.copy(alpha = 0.30f),
+                                        accentColor.copy(alpha = 0.14f)
+                                    )
+                                )
+                            } else {
+                                Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
+                            }
                         )
-                    }
+                        .then(
+                            if (isSelected) {
+                                Modifier.drawWithContent {
+                                    drawContent()
+                                    drawLine(
+                                        brush = Brush.horizontalGradient(
+                                            colors = listOf(
+                                                Color.Transparent,
+                                                Color.White.copy(alpha = 0.30f),
+                                                Color.Transparent
+                                            )
+                                        ),
+                                        start = Offset(size.width * 0.14f, 0.8.dp.toPx()),
+                                        end = Offset(size.width * 0.86f, 0.8.dp.toPx()),
+                                        strokeWidth = 1.dp.toPx(),
+                                        cap = StrokeCap.Round
+                                    )
+                                }
+                            } else Modifier
+                        )
+                        .clickable { onSelect(item) }
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isSelected) TextPrimary else TextSecondary,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
@@ -720,23 +860,23 @@ fun SectionLabel(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Slanted tactical gaming bar
-            Canvas(modifier = Modifier.size(width = 10.dp, height = 10.dp)) {
-                val path = Path().apply {
-                    moveTo(size.width * 0.35f, 0f)
-                    lineTo(size.width, 0f)
-                    lineTo(size.width * 0.65f, size.height)
-                    lineTo(0f, size.height)
-                    close()
-                }
-                drawPath(path = path, color = accentColor)
-            }
+            // Refined console vertical pill marker instead of harsh slanted sci-fi polygon
+            Box(
+                modifier = Modifier
+                    .width(3.5.dp)
+                    .height(14.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(accentColor, accentColor.copy(alpha = 0.35f))
+                        )
+                    )
+            )
             Text(
-                text = text.uppercase(),
-                style = MaterialTheme.typography.labelMedium,
-                color = TextSecondary,
-                letterSpacing = 1.0.sp,
-                fontWeight = FontWeight.Bold,
+                text = text,
+                style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp),
+                color = TextPrimary.copy(alpha = 0.92f),
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -746,7 +886,7 @@ fun SectionLabel(
                     .height(1.dp)
                     .background(
                         Brush.horizontalGradient(
-                            colors = listOf(SurfaceTitaniumBorderBright.copy(alpha = 0.55f), Color.Transparent)
+                            colors = listOf(Color.White.copy(alpha = 0.12f), Color.Transparent)
                         )
                     )
             )
@@ -796,71 +936,203 @@ fun StatusPillBadge(
     }
 }
 
+/**
+ * Distinct hardware-shaded gaming button tones for clear visual hierarchy without
+ * altering legacy brand constants tested by foundation assertions.
+ */
+enum class ZeroXButtonTone {
+    /** Warm scarlet-ember motorsport crimson — hero Launch, Play & primary CTAs. */
+    CRIMSON_EMBER,
+
+    /** Brushed gunmetal steel keycap — secondary actions, Customize, Restore & Quick Boost. */
+    STEEL_DARK,
+
+    /** Deep tactical emerald — Game Preparation, safe apply & verified ready states. */
+    EMERALD_READY,
+
+    /** Deep electric cyan — network, hardware audit & Boost access actions. */
+    CYAN_PULSE
+}
+
+/**
+ * Tactile 3D-shaded gaming button inspired by console controller triggers & anodized keycaps:
+ *  - Physical bottom bevel lip that gives grounded depth
+ *  - Multi-stop vertical surface shading (warm catchlight -> rich midtone -> velvety lower shadow)
+ *  - Top specular glass rim sheen fading smoothly to the edges
+ *  - Subtle ambient glow beneath enabled primary actions
+ *  - Spring-driven press depression (face physically sinks into the bevel when tapped!)
+ *
+ * Lightweight pure Compose Canvas/Brush — zero RenderEffect blur overhead on 2–4 GB RAM phones.
+ */
 @Composable
-fun PrimaryGradientButton(
+fun ZeroXShadedButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     enabled: Boolean = true,
-    startColor: Color = ZeroXAccentBright,
-    endColor: Color = ZeroXAccentDeep,
-    contentColor: Color = Color.White
+    tone: ZeroXButtonTone = ZeroXButtonTone.CRIMSON_EMBER,
+    cornerRadius: Dp = 14.dp,
+    bevelDepth: Dp = 3.5.dp,
+    contentColor: Color = Color.White,
+    customTopColor: Color? = null,
+    customMidColor: Color? = null,
+    customBottomColor: Color? = null,
+    customBevelColor: Color? = null,
+    minHeight: Dp = 48.dp,
+    horizontalPadding: Dp = 18.dp,
+    fontSize: androidx.compose.ui.unit.TextUnit = 14.sp,
+    fullWidth: Boolean = true
 ) {
     val reducedMotion = rememberReducedMotionEnabled()
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
+
+    val topColor = customTopColor ?: when (tone) {
+        ZeroXButtonTone.CRIMSON_EMBER -> ZeroXLaunchTop
+        ZeroXButtonTone.STEEL_DARK -> ZeroXKeycapTop
+        ZeroXButtonTone.EMERALD_READY -> ZeroXEmeraldBtnTop
+        ZeroXButtonTone.CYAN_PULSE -> ZeroXCyanBtnTop
+    }
+    val midColor = customMidColor ?: when (tone) {
+        ZeroXButtonTone.CRIMSON_EMBER -> ZeroXLaunchMid
+        ZeroXButtonTone.STEEL_DARK -> ZeroXKeycapMid
+        ZeroXButtonTone.EMERALD_READY -> ZeroXEmeraldBtnMid
+        ZeroXButtonTone.CYAN_PULSE -> ZeroXCyanBtnMid
+    }
+    val bottomColor = customBottomColor ?: when (tone) {
+        ZeroXButtonTone.CRIMSON_EMBER -> ZeroXLaunchBottom
+        ZeroXButtonTone.STEEL_DARK -> ZeroXKeycapBottom
+        ZeroXButtonTone.EMERALD_READY -> ZeroXEmeraldBtnBottom
+        ZeroXButtonTone.CYAN_PULSE -> ZeroXCyanBtnBottom
+    }
+    val bevelColor = customBevelColor ?: when (tone) {
+        ZeroXButtonTone.CRIMSON_EMBER -> ZeroXLaunchBevel
+        ZeroXButtonTone.STEEL_DARK -> ZeroXKeycapBevel
+        ZeroXButtonTone.EMERALD_READY -> ZeroXEmeraldBtnBevel
+        ZeroXButtonTone.CYAN_PULSE -> ZeroXCyanBtnBevel
+    }
+    val highlightColor = when (tone) {
+        ZeroXButtonTone.CRIMSON_EMBER -> ZeroXLaunchHighlight.copy(alpha = 0.62f)
+        ZeroXButtonTone.STEEL_DARK -> Color.White.copy(alpha = 0.24f)
+        ZeroXButtonTone.EMERALD_READY -> Color(0xFFA7F3D0).copy(alpha = 0.56f)
+        ZeroXButtonTone.CYAN_PULSE -> Color(0xFFA5F3FC).copy(alpha = 0.56f)
+    }
+    val glowColor = when (tone) {
+        ZeroXButtonTone.CRIMSON_EMBER -> ZeroXLaunchMid.copy(alpha = 0.34f)
+        ZeroXButtonTone.STEEL_DARK -> Color.Black.copy(alpha = 0.30f)
+        ZeroXButtonTone.EMERALD_READY -> ZeroXEmeraldBtnMid.copy(alpha = 0.28f)
+        ZeroXButtonTone.CYAN_PULSE -> ZeroXCyanBtnMid.copy(alpha = 0.28f)
+    }
+
+    val pressOffsetDp by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (isPressed && enabled) (bevelDepth - 1.dp).coerceAtLeast(1.dp) else 0.dp,
+        animationSpec = if (reducedMotion) tween(0) else spring(dampingRatio = 0.68f, stiffness = 820f),
+        label = "shaded_btn_press"
+    )
     val scale by animateFloatAsState(
-        targetValue = if (isPressed && enabled && !reducedMotion) 0.975f else 1f,
-        animationSpec = spring(stiffness = 620f),
-        label = "btn_scale"
+        targetValue = if (isPressed && enabled && !reducedMotion) 0.985f else 1f,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = 800f),
+        label = "shaded_btn_scale"
     )
 
-    Button(
-        onClick = onClick,
-        enabled = enabled,
-        interactionSource = interactionSource,
+    val shape = RoundedCornerShape(cornerRadius)
+    val resolvedTextColor = if (enabled) contentColor else TextMuted
+
+    Box(
         modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
+            .then(if (fullWidth) Modifier.fillMaxWidth() else Modifier)
+            .heightIn(min = minHeight)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-            },
-        shape = RoundedCornerShape(13.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = Color.Transparent,
-            contentColor = contentColor,
-            disabledContainerColor = SurfaceTitaniumVariant,
-            disabledContentColor = TextMuted
-        ),
-        border = BorderStroke(
-            1.dp,
-            if (enabled) {
-                Brush.horizontalGradient(
-                    colors = listOf(
-                        ZeroXAccentSoft.copy(alpha = 0.82f),
-                        MetallicSilver.copy(alpha = 0.45f)
-                    )
-                )
-            } else {
-                Brush.horizontalGradient(listOf(SurfaceTitaniumBorder, SurfaceTitaniumBorder))
             }
-        ),
-        contentPadding = PaddingValues(0.dp)
+            .drawBehind {
+                if (enabled && tone != ZeroXButtonTone.STEEL_DARK) {
+                    // Grounded soft ambient underglow (no heavy blur shader)
+                    drawRoundRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(glowColor, Color.Transparent),
+                            center = Offset(size.width * 0.5f, size.height * 0.85f),
+                            radius = size.width * 0.62f
+                        ),
+                        topLeft = Offset(0f, 2.dp.toPx()),
+                        size = Size(size.width, size.height + 2.dp.toPx()),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(cornerRadius.toPx())
+                    )
+                }
+            }
     ) {
+        // Bottom 3D bevel base lip
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
+                .matchParentSize()
+                .clip(shape)
+                .background(if (enabled) bevelColor else Color(0xFF101520))
+                .then(
+                    if (enabled && tone == ZeroXButtonTone.STEEL_DARK) {
+                        Modifier.background(Color.Black.copy(alpha = 0.20f))
+                    } else Modifier
+                )
+        )
+
+        // Elevated shaded top keycap face — depresses physically into bevel when pressed
+        Box(
+            modifier = Modifier
+                .then(if (fullWidth) Modifier.fillMaxWidth() else Modifier)
+                .padding(bottom = bevelDepth)
+                .offset(y = pressOffsetDp)
+                .heightIn(min = (minHeight - bevelDepth).coerceAtLeast(42.dp))
+                .clip(shape)
                 .background(
                     if (enabled) {
-                        Brush.horizontalGradient(colors = listOf(startColor, endColor))
+                        Brush.verticalGradient(
+                            0.0f to topColor,
+                            0.46f to midColor,
+                            1.0f to bottomColor
+                        )
                     } else {
-                        Brush.horizontalGradient(colors = listOf(SurfaceTitaniumVariant, SurfaceTitaniumVariant))
+                        Brush.verticalGradient(
+                            colors = listOf(Color(0xFF1C2333), Color(0xFF151B28))
+                        )
                     }
                 )
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .drawWithContent {
+                    drawContent()
+                    if (enabled) {
+                        // Soft upper-half satin glass sheen mimicking anodized console triggers
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                0.0f to Color.White.copy(alpha = if (tone == ZeroXButtonTone.STEEL_DARK) 0.09f else 0.16f),
+                                0.42f to Color.White.copy(alpha = 0.02f),
+                                0.43f to Color.Transparent,
+                                1.0f to Color.Black.copy(alpha = 0.14f)
+                            )
+                        )
+                        // Crisp specular top edge catchlight
+                        drawLine(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    highlightColor,
+                                    highlightColor,
+                                    Color.Transparent
+                                )
+                            ),
+                            start = Offset(size.width * 0.08f, 1.dp.toPx()),
+                            end = Offset(size.width * 0.92f, 1.dp.toPx()),
+                            strokeWidth = 1.2.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                    }
+                }
+                .clickable(
+                    enabled = enabled,
+                    interactionSource = interactionSource,
+                    indication = ripple(color = Color.White.copy(alpha = 0.28f)),
+                    onClick = onClick
+                )
+                .padding(horizontal = horizontalPadding, vertical = 10.dp),
             contentAlignment = Alignment.Center
         ) {
             Row(
@@ -871,23 +1143,153 @@ fun PrimaryGradientButton(
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
-                        tint = if (enabled) contentColor else TextMuted,
-                        modifier = Modifier.size(18.dp)
+                        tint = resolvedTextColor,
+                        modifier = Modifier.size(19.dp)
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(7.dp))
                 }
                 Text(
                     text = text,
-                    color = if (enabled) contentColor else TextMuted,
-                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp),
+                    color = resolvedTextColor,
+                    style = MaterialTheme.typography.labelLarge.copy(fontSize = fontSize),
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.35.sp,
+                    letterSpacing = 0.25.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
         }
     }
+}
+
+/**
+ * Physical 48.dp gunmetal keycap icon button with top specular glint, 2.5.dp bevel lip,
+ * and optional active accent glow (used for Favorite, Details, Back, Settings, etc.).
+ */
+@Composable
+fun ZeroXShadedIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 48.dp,
+    iconSize: Dp = 20.dp,
+    tint: Color = MetallicSilver,
+    isActive: Boolean = false,
+    activeAccent: Color = ZeroXGoldHighlight,
+    activeBevel: Color = ZeroXGoldBevel
+) {
+    val reducedMotion = rememberReducedMotionEnabled()
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val pressOffsetDp by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (isPressed) 2.dp else 0.dp,
+        animationSpec = if (reducedMotion) tween(0) else spring(dampingRatio = 0.68f, stiffness = 820f),
+        label = "keycap_icon_press"
+    )
+    val shape = RoundedCornerShape(13.dp)
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .semantics { this.contentDescription = contentDescription }
+    ) {
+        // Bottom bevel lip
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(shape)
+                .background(if (isActive) activeBevel.copy(alpha = 0.85f) else ZeroXKeycapBevel)
+        )
+        // Top keycap face
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(bottom = 2.5.dp)
+                .offset(y = pressOffsetDp)
+                .clip(shape)
+                .background(
+                    if (isActive) {
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                activeAccent.copy(alpha = 0.28f),
+                                Color(0xFF1F2436)
+                            )
+                        )
+                    } else {
+                        Brush.verticalGradient(
+                            colors = listOf(ZeroXKeycapTop, ZeroXKeycapBottom)
+                        )
+                    }
+                )
+                .drawWithContent {
+                    drawContent()
+                    drawLine(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                (if (isActive) activeAccent else Color.White).copy(alpha = if (isActive) 0.55f else 0.22f),
+                                Color.Transparent
+                            )
+                        ),
+                        start = Offset(this@drawWithContent.size.width * 0.14f, 0.9.dp.toPx()),
+                        end = Offset(this@drawWithContent.size.width * 0.86f, 0.9.dp.toPx()),
+                        strokeWidth = 1.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = ripple(color = if (isActive) activeAccent else Color.White.copy(alpha = 0.22f)),
+                    onClick = onClick
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (isActive) activeAccent else tint,
+                modifier = Modifier.size(iconSize)
+            )
+        }
+    }
+}
+
+@Composable
+fun PrimaryGradientButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    enabled: Boolean = true,
+    startColor: Color = ZeroXLaunchTop,
+    endColor: Color = ZeroXLaunchBottom,
+    contentColor: Color = Color.White
+) {
+    val usesCustomColors = startColor != ZeroXLaunchTop || endColor != ZeroXLaunchBottom
+    val midColor = if (usesCustomColors) {
+        androidx.compose.ui.graphics.lerp(startColor, endColor, 0.45f)
+    } else {
+        ZeroXLaunchMid
+    }
+    val bevelColor = if (usesCustomColors) {
+        androidx.compose.ui.graphics.lerp(endColor, Color.Black, 0.48f)
+    } else {
+        ZeroXLaunchBevel
+    }
+    ZeroXShadedButton(
+        text = text,
+        onClick = onClick,
+        modifier = modifier,
+        icon = icon,
+        enabled = enabled,
+        tone = ZeroXButtonTone.CRIMSON_EMBER,
+        contentColor = contentColor,
+        customTopColor = if (usesCustomColors) startColor else null,
+        customMidColor = if (usesCustomColors) midColor else null,
+        customBottomColor = if (usesCustomColors) endColor else null,
+        customBevelColor = if (usesCustomColors) bevelColor else null
+    )
 }
 
 @Composable

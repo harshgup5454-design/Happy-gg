@@ -10,6 +10,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.LowEndModeManager
+import com.example.ui.components.setThermalOrLowMemoryMotionSuppression
 import com.example.ui.screens.SPLASH_VIDEO_MAX_DURATION_MS
 import com.example.ui.screens.SplashTransitionOverlay
 import com.example.ui.screens.computeFitCenterTextureScale
@@ -18,6 +20,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -32,9 +35,12 @@ class SplashStartupAnimationTest {
     @get:Rule
     val composeTestRule = createComposeRule()
 
+    @Before
     @After
     fun resetAccessibilityAndPowerFlags() {
         val context = ApplicationProvider.getApplicationContext<Context>()
+        setThermalOrLowMemoryMotionSuppression(false)
+        LowEndModeManager.resetForTesting(context)
         Settings.Global.putFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1.0f)
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         Shadows.shadowOf(pm).setIsPowerSaveMode(false)

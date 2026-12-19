@@ -70,9 +70,28 @@ object SmartAimOptimizerEngine : SensorEventListener {
     private var calibrationSamples = mutableListOf<Float>()
     private var isCalibrating = false
 
+    private var appContextRef: Context? = null
+    private var isSensorActiveUi = false
+    private var isListenerRegistered = false
+    private var registeredSamplingPeriodUs = SensorManager.SENSOR_DELAY_GAME
+    private var lastEmissionElapsedMs: Long = 0L
+    private var lastEmittedX = 0f
+    private var lastEmittedY = 0f
+    private var lastEmittedZ = 0f
+    private var lastEmittedStability = 100f
+
+    private const val NORMAL_EMISSION_INTERVAL_MS = 50L
+    private const val LOW_END_EMISSION_INTERVAL_MS = 100L
+    private const val CALIBRATING_EMISSION_INTERVAL_MS = 20L
+    private const val STATIONARY_DEADBAND_RAD_S = 0.008f
+    private const val STABILITY_DELTA_THRESHOLD = 1.5f
+
     fun initSensors(context: Context) {
+        val appCtx = context.applicationContext
+        appContextRef = appCtx
+        isSensorActiveUi = true
         if (sensorManager == null) {
-            val sm = context.applicationContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+            val sm = appCtx.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
             sensorManager = sm
             gyroSensor = sm?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
             val hasGyro = gyroSensor != null
@@ -80,16 +99,61 @@ object SmartAimOptimizerEngine : SensorEventListener {
                 isAvailable = hasGyro,
                 sensorName = gyroSensor?.name ?: "No hardware gyroscope found"
             )
-            if (hasGyro) {
-                sm?.registerListener(this, gyroSensor, SensorManager.SENSOR_DELAY_GAME)
+        }
+        reconcileSensorRegistration()
+    }
+
+    private fun desiredSamplingPeriodUs(): Int {
+        return if (isCalibrating) {
+            SensorManager.SENSOR_DELAY_GAME
+        } else {
+            LowEndModeManager.state.value.sensorSamplingPeriodUs
+        }
+    }
+
+    fun reconcileSensorRegistration() {
+        val sm = sensorManager
+        val gyro = gyroSensor
+        val shouldListen = isSensorActiveUi &&
+            sm != null &&
+            gyro != null &&
+            (_controlState.value.isMasterEnabled || isCalibrating)
+
+        if (!shouldListen) {
+            if (isListenerRegistered && sm != null) {
+                sm.unregisterListener(this)
+                isListenerRegistered = false
             }
+            return
+        }
+
+        val desiredDelay = desiredSamplingPeriodUs()
+        if (!isListenerRegistered || registeredSamplingPeriodUs != desiredDelay) {
+            if (isListenerRegistered) {
+                sm?.unregisterListener(this)
+            }
+            val registered = sm?.registerListener(this, gyro, desiredDelay) == true
+            isListenerRegistered = registered
+            registeredSamplingPeriodUs = desiredDelay
         }
     }
 
     fun stopSensors() {
-        sensorManager?.unregisterListener(this)
+        isSensorActiveUi = false
+        isCalibrating = false
+        if (isListenerRegistered) {
+            sensorManager?.unregisterListener(this)
+            isListenerRegistered = false
+        }
         sensorManager = null
+        appContextRef = null
     }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun isGyroListenerRegisteredForTesting(): Boolean = isListenerRegistered
+
+    @androidx.annotation.VisibleForTesting
+    internal fun registeredSamplingPeriodForTesting(): Int = registeredSamplingPeriodUs
 
     fun detectAimDeviceSpecs(context: Context): AimDeviceSpecs {
         val metrics = DisplayMetrics()
@@ -143,6 +207,7 @@ object SmartAimOptimizerEngine : SensorEventListener {
             isMasterEnabled = enabled,
             autoAppliedNotification = if (enabled) "Sensitivity & Gyro Preset Guide Active (Manual in-game setup)" else "Sensitivity Preset Guide Paused"
         )
+        reconcileSensorRegistration()
     }
 
     fun setOptimizationMode(mode: AimOptimizationMode) {
@@ -173,39 +238,87 @@ object SmartAimOptimizerEngine : SensorEventListener {
         isCalibrating = true
         calibrationSamples.clear()
         _gyroscopeState.value = _gyroscopeState.value.copy(isCalibrating = true)
+        reconcileSensorRegistration()
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
         if (event?.sensor?.type == Sensor.TYPE_GYROSCOPE) {
-            val x = event.values[0]
-            val y = event.values[1]
-            val z = event.values[2]
-
-            val rawMagnitude = sqrt(x * x + y * y + z * z)
-            // stability index: lower motion = higher stability
-            val stability = (100f - (rawMagnitude * 25f)).coerceIn(10f, 100f)
-
-            if (isCalibrating) {
-                calibrationSamples.add(z)
-                if (calibrationSamples.size >= 50) {
-                    val avgZOffset = calibrationSamples.average().toFloat()
-                    isCalibrating = false
-                    _gyroscopeState.value = _gyroscopeState.value.copy(
-                        isCalibrating = false,
-                        calibrationOffsetZ = avgZOffset,
-                        calibrated = true
-                    )
-                }
-            }
-
-            val offset = _gyroscopeState.value.calibrationOffsetZ
-            _gyroscopeState.value = _gyroscopeState.value.copy(
-                xRadPerSec = x,
-                yRadPerSec = y,
-                zRadPerSec = z - offset,
-                stabilityIndex = stability
+            processGyroSample(
+                x = event.values[0],
+                y = event.values[1],
+                z = event.values[2],
+                elapsedMs = android.os.SystemClock.elapsedRealtime()
             )
         }
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun processGyroSample(x: Float, y: Float, z: Float, elapsedMs: Long) {
+        ZeroXWorkloadCounters.gyroSensorEventsReceived.incrementAndGet()
+
+        val rawMagnitude = sqrt(x * x + y * y + z * z)
+        // stability index: lower motion = higher stability
+        val stability = (100f - (rawMagnitude * 25f)).coerceIn(10f, 100f)
+
+        var calibrationCompletedNow = false
+        if (isCalibrating) {
+            calibrationSamples.add(z)
+            if (calibrationSamples.size >= 50) {
+                val avgZOffset = calibrationSamples.average().toFloat()
+                isCalibrating = false
+                calibrationCompletedNow = true
+                _gyroscopeState.value = _gyroscopeState.value.copy(
+                    isCalibrating = false,
+                    calibrationOffsetZ = avgZOffset,
+                    calibrated = true
+                )
+                ZeroXWorkloadCounters.gyroStateEmissions.incrementAndGet()
+                reconcileSensorRegistration()
+            }
+        }
+
+        val minIntervalMs = when {
+            isCalibrating -> CALIBRATING_EMISSION_INTERVAL_MS
+            LowEndModeManager.state.value.isActive -> LOW_END_EMISSION_INTERVAL_MS
+            else -> NORMAL_EMISSION_INTERVAL_MS
+        }
+
+        if (!calibrationCompletedNow && lastEmissionElapsedMs > 0L && (elapsedMs - lastEmissionElapsedMs) < minIntervalMs) {
+            ZeroXWorkloadCounters.gyroThrottledSkips.incrementAndGet()
+            return
+        }
+
+        val offset = _gyroscopeState.value.calibrationOffsetZ
+        val adjZ = z - offset
+        val dx = abs(x - lastEmittedX)
+        val dy = abs(y - lastEmittedY)
+        val dz = abs(adjZ - lastEmittedZ)
+        val ds = abs(stability - lastEmittedStability)
+
+        if (!isCalibrating &&
+            lastEmissionElapsedMs > 0L &&
+            dx < STATIONARY_DEADBAND_RAD_S &&
+            dy < STATIONARY_DEADBAND_RAD_S &&
+            dz < STATIONARY_DEADBAND_RAD_S &&
+            ds < STABILITY_DELTA_THRESHOLD
+        ) {
+            ZeroXWorkloadCounters.gyroThrottledSkips.incrementAndGet()
+            return
+        }
+
+        lastEmissionElapsedMs = elapsedMs
+        lastEmittedX = x
+        lastEmittedY = y
+        lastEmittedZ = adjZ
+        lastEmittedStability = stability
+
+        _gyroscopeState.value = _gyroscopeState.value.copy(
+            xRadPerSec = x,
+            yRadPerSec = y,
+            zRadPerSec = adjZ,
+            stabilityIndex = stability
+        )
+        ZeroXWorkloadCounters.gyroStateEmissions.incrementAndGet()
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}

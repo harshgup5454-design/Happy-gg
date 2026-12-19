@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.app.NotificationManager
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -18,20 +19,35 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.*
+import com.example.ui.components.ZeroXArtworkRegistry
+import com.example.ui.components.ZeroXButtonTone
+import com.example.ui.components.ZeroXLayeredMascotPanel
+import com.example.ui.components.ZeroXMascotPlacement
+import com.example.ui.components.ZeroXShadedButton
 import com.example.ui.theme.*
 import java.util.Locale
 
@@ -49,60 +65,53 @@ fun GamePreparationIntroDialog(
         onDismissRequest = onSkipForNow,
         properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = false)
     ) {
-        Surface(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 420.dp)
-                .testTag("game_prep_intro_dialog"),
-            shape = RoundedCornerShape(22.dp),
-            color = SurfaceTitanium,
-            border = BorderStroke(1.dp, ZeroXAccent.copy(alpha = 0.55f))
         ) {
-            Column(
+            Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .padding(top = 28.dp)
+                    .zIndex(1f)
+                    .testTag("game_prep_intro_dialog"),
+                shape = RoundedCornerShape(24.dp),
+                color = Color(0xFF101521),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 22.dp, end = 22.dp, top = 20.dp, bottom = 22.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Box(
+                    Column(
                         modifier = Modifier
-                            .size(44.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(ZeroXAccent.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center
+                            .fillMaxWidth()
+                            .padding(end = 94.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Tune,
-                            contentDescription = null,
-                            tint = ZeroXAccentBright,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "ZEROX GAME PREPARATION",
-                            color = ZeroXAccentBright,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.sp
+                            text = "Game prep",
+                            color = ZeroXEmeraldBright,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium
                         )
                         Text(
-                            text = "Prepare Your Phone for Gaming",
+                            text = "Before you jump in",
                             fontFamily = SpaceGroteskFontFamily,
                             color = TextPrimary,
-                            fontSize = 19.sp,
-                            fontWeight = FontWeight.Bold
+                            fontSize = 20.sp,
+                            lineHeight = 24.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.2).sp
                         )
                     }
-                }
 
                 Text(
-                    text = "Configure supported phone settings before gaming, reduce unnecessary ZeroX background activity, and review optional system settings.",
-                    color = MetallicSilver,
+                    text = "Quiet notifications, keep your screen awake, and tone down background noise while you play. Everything goes back to normal when you finish.",
+                    color = TextSecondary,
                     fontSize = 13.5.sp,
                     lineHeight = 20.sp
                 )
@@ -122,36 +131,29 @@ fun GamePreparationIntroDialog(
                     }
                 }
 
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
+                Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    ZeroXShadedButton(
+                        text = "Prepare My Phone",
+                        icon = Icons.Default.FlashOn,
+                        tone = ZeroXButtonTone.EMERALD_READY,
+                        minHeight = 50.dp,
+                        bevelDepth = 3.5.dp,
+                        cornerRadius = 13.dp,
+                        fontSize = 14.5.sp,
                         onClick = onPrepareMyPhone,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("game_prep_intro_prepare_button"),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = ZeroXAccent,
-                            contentColor = Color.White
-                        )
-                    ) {
-                        Icon(Icons.Default.FlashOn, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Prepare My Phone", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    }
+                        modifier = Modifier.testTag("game_prep_intro_prepare_button")
+                    )
 
-                    OutlinedButton(
+                    ZeroXShadedButton(
+                        text = "Customize Settings",
+                        tone = ZeroXButtonTone.STEEL_DARK,
+                        minHeight = 48.dp,
+                        bevelDepth = 2.5.dp,
+                        cornerRadius = 13.dp,
+                        fontSize = 13.5.sp,
                         onClick = onCustomizeSettings,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("game_prep_intro_customize_button"),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, SurfaceTitaniumBorderBright),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary)
-                    ) {
-                        Text("Customize Settings", fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
-                    }
+                        modifier = Modifier.testTag("game_prep_intro_customize_button")
+                    )
 
                     TextButton(
                         onClick = onSkipForNow,
@@ -164,6 +166,47 @@ fun GamePreparationIntroDialog(
                     }
                 }
             }
+            }
+
+            // Layered transparent ZeroX mascot emerging over the top-right edge of the intro dialog
+            Image(
+                painter = painterResource(id = ZeroXArtworkRegistry.MASCOT_BUST_CUTOUT),
+                contentDescription = "Official ZeroX Mascot",
+                contentScale = ContentScale.Fit,
+                alignment = Alignment.BottomCenter,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = (-2).dp, y = 0.dp)
+                    .size(width = 112.dp, height = 136.dp)
+                    .zIndex(2f)
+                    .drawBehind {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    ZeroXEmeraldBright.copy(alpha = 0.24f),
+                                    ZeroXAccent.copy(alpha = 0.14f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(size.width * 0.55f, size.height * 0.45f),
+                                radius = size.width * 0.54f
+                            ),
+                            radius = size.width * 0.54f,
+                            center = Offset(size.width * 0.55f, size.height * 0.45f)
+                        )
+                    }
+                    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                0.0f to Color.Black,
+                                0.78f to Color.Black,
+                                1.0f to Color.Transparent
+                            ),
+                            blendMode = BlendMode.DstIn
+                        )
+                    }
+            )
         }
     }
 }
@@ -320,6 +363,20 @@ fun GamePreparationScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // Layered Mascot Hero Introduction (RIGHT_CORNER_HERO)
+                item {
+                    ZeroXLayeredMascotPanel(
+                        eyebrow = "Before you play",
+                        title = "Play uninterrupted",
+                        message = "Mute alerts, dial in brightness, and keep your phone focused on the game. Your original settings come right back afterward.",
+                        placement = ZeroXMascotPlacement.RIGHT_CORNER_HERO,
+                        accentColor = ZeroXEmeraldBright,
+                        secondaryAccent = ZeroXCyan,
+                        foregroundChipText = "Auto-restores after play",
+                        testTagName = "game_prep_layered_hero"
+                    )
+                }
+
                 // Device Info Card (Memory & Battery Saver via official Android APIs)
                 item {
                     DeviceInfoSummaryCard(snapshot = snapshot, noHudModeEnabled = noHudModeEnabled)
@@ -498,57 +555,37 @@ fun GamePreparationScreen(
                 // Primary Actions: Prepare My Phone & Restore Settings
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(
-                            onClick = { showConfirmDialog = true },
+                        ZeroXShadedButton(
+                            text = if (uiState.isApplying) "Applying..." else "Prepare My Phone",
+                            icon = Icons.Default.FlashOn,
                             enabled = !uiState.isApplying && !uiState.isRestoring && plannedChanges.isNotEmpty(),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 52.dp)
-                                .testTag("game_prep_apply_button"),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = ZeroXAccent,
-                                contentColor = Color.White
-                            )
-                        ) {
-                            Icon(Icons.Default.FlashOn, contentDescription = null, modifier = Modifier.size(20.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = if (uiState.isApplying) "Applying..." else "Prepare My Phone",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp
-                            )
-                        }
+                            tone = ZeroXButtonTone.EMERALD_READY,
+                            minHeight = 52.dp,
+                            bevelDepth = 3.5.dp,
+                            cornerRadius = 14.dp,
+                            fontSize = 15.sp,
+                            onClick = { showConfirmDialog = true },
+                            modifier = Modifier.testTag("game_prep_apply_button")
+                        )
 
                         if (uiState.isActive || uiState.hasPendingBaseline || needsRetryRestore) {
-                            OutlinedButton(
-                                onClick = onRestoreSettings,
+                            ZeroXShadedButton(
+                                text = when {
+                                    uiState.isRestoring -> "Restoring..."
+                                    needsRetryRestore -> "Retry Restoration"
+                                    else -> "Restore Original Settings"
+                                },
+                                icon = Icons.Default.Restore,
                                 enabled = !uiState.isRestoring && !uiState.isApplying,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("game_prep_restore_button"),
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (needsRetryRestore) NeonOrange else SurfaceTitaniumBorderBright
-                                ),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    contentColor = if (needsRetryRestore) NeonOrange else TextPrimary
-                                )
-                            ) {
-                                Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = when {
-                                        uiState.isRestoring -> "Restoring..."
-                                        needsRetryRestore -> "Retry Restoration"
-                                        else -> "Restore Original Settings"
-                                    },
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 14.sp
-                                )
-                            }
+                                tone = ZeroXButtonTone.STEEL_DARK,
+                                contentColor = if (needsRetryRestore) NeonOrange else TextPrimary,
+                                minHeight = 48.dp,
+                                bevelDepth = 3.dp,
+                                cornerRadius = 14.dp,
+                                fontSize = 14.sp,
+                                onClick = onRestoreSettings,
+                                modifier = Modifier.testTag("game_prep_restore_button")
+                            )
                         }
                     }
                 }

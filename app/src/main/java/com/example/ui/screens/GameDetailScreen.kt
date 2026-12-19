@@ -33,12 +33,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.BenchmarkLabRunResult
 import com.example.data.BenchmarkSessionReport
+import com.example.data.DeviceIqReport
+import com.example.data.DeviceStats
 import com.example.data.GameProfile
 import com.example.data.GameSpaceManager
+import com.example.data.ManualFpsValidator
 import com.example.data.PerformanceMode
+import com.example.data.ZeroXFpsIntelligenceEngine
+import com.example.data.ZeroXWorkloadCounters
 import com.example.ui.components.GameBoostAppBackground
+import com.example.ui.components.ZeroXArtworkRegistry
 import com.example.ui.components.formatLastPlayedLabel
+import com.example.ui.components.rememberSuppressHeavyGraphics
 import com.example.ui.theme.*
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -57,6 +65,12 @@ fun GameDetailScreen(
     recordedSessions: List<BenchmarkSessionReport>,
     noHudModeEnabled: Boolean,
     isHudRunning: Boolean,
+    deviceStats: DeviceStats = DeviceStats(),
+    deviceIqReport: DeviceIqReport? = null,
+    benchmarkLabResults: List<BenchmarkLabRunResult> = emptyList(),
+    onUpdateUserReportedFps: ((String, Float?) -> Unit)? = null,
+    onNavigateToDeviceIq: (() -> Unit)? = null,
+    onEnsureDeviceIq: () -> Unit = {},
     onLaunchGame: (GameProfile) -> Unit,
     onToggleFavorite: (GameProfile) -> Unit,
     onSelectPerformanceMode: (GameProfile, PerformanceMode) -> Unit,
@@ -67,6 +81,13 @@ fun GameDetailScreen(
     val context = LocalContext.current
     var showRemoveDialog by remember { mutableStateOf(false) }
     var isNotesExpanded by remember { mutableStateOf(false) }
+    var editingFpsSessionId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(deviceIqReport == null) {
+        if (deviceIqReport == null) {
+            onEnsureDeviceIq()
+        }
+    }
 
     GameBoostAppBackground {
         if (game == null) {
@@ -130,6 +151,22 @@ fun GameDetailScreen(
             )
             formatLastPlayedLabel(newest)
         }
+        val fpsIntelligenceReport = remember(
+            game,
+            deviceIqReport,
+            deviceStats,
+            matchingSessions,
+            benchmarkLabResults
+        ) {
+            ZeroXFpsIntelligenceEngine.evaluate(
+                selectedGameProfile = game,
+                deviceIqReport = deviceIqReport,
+                deviceStats = deviceStats,
+                sessions = matchingSessions,
+                benchmarkLabResults = benchmarkLabResults
+            )
+        }
+        val latestSessionForFps = matchingSessions.firstOrNull()
 
         Column(
             modifier = Modifier
@@ -207,7 +244,9 @@ fun GameDetailScreen(
                             )
                         }
                         LazyColumn(
-                            modifier = Modifier.weight(1.05f),
+                            modifier = Modifier
+                                .weight(1.05f)
+                                .testTag("game_detail_right_list"),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             contentPadding = PaddingValues(bottom = 24.dp)
                         ) {
@@ -218,7 +257,25 @@ fun GameDetailScreen(
                                 )
                             }
                             item {
-                                GameDetailSessionsSection(sessions = matchingSessions)
+                                GameDetailSessionsSection(
+                                    sessions = matchingSessions,
+                                    onEditSessionUserFps = if (onUpdateUserReportedFps != null) {
+                                        { session -> editingFpsSessionId = session.id }
+                                    } else {
+                                        null
+                                    }
+                                )
+                            }
+                            item {
+                                ZeroXFpsIntelligenceCard(
+                                    report = fpsIntelligenceReport,
+                                    isWideLayout = false,
+                                    canEditUserReportedFps = onUpdateUserReportedFps != null && latestSessionForFps != null,
+                                    onAddOrEditUserReportedFps = {
+                                        latestSessionForFps?.let { editingFpsSessionId = it.id }
+                                    },
+                                    onOpenDeviceIq = onNavigateToDeviceIq
+                                )
                             }
                             item {
                                 GameDetailGuidanceCard(
@@ -234,7 +291,9 @@ fun GameDetailScreen(
                     }
                 } else {
                     LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("game_detail_portrait_list"),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
@@ -261,7 +320,25 @@ fun GameDetailScreen(
                             )
                         }
                         item {
-                            GameDetailSessionsSection(sessions = matchingSessions)
+                            GameDetailSessionsSection(
+                                sessions = matchingSessions,
+                                onEditSessionUserFps = if (onUpdateUserReportedFps != null) {
+                                    { session -> editingFpsSessionId = session.id }
+                                } else {
+                                    null
+                                }
+                            )
+                        }
+                        item {
+                            ZeroXFpsIntelligenceCard(
+                                report = fpsIntelligenceReport,
+                                isWideLayout = false,
+                                canEditUserReportedFps = onUpdateUserReportedFps != null && latestSessionForFps != null,
+                                onAddOrEditUserReportedFps = {
+                                    latestSessionForFps?.let { editingFpsSessionId = it.id }
+                                },
+                                onOpenDeviceIq = onNavigateToDeviceIq
+                            )
                         }
                         item {
                             GameDetailGuidanceCard(
@@ -313,6 +390,19 @@ fun GameDetailScreen(
             }
         )
     }
+
+    val editingSessionTarget = recordedSessions.firstOrNull { it.id == editingFpsSessionId }
+    if (editingSessionTarget != null && onUpdateUserReportedFps != null) {
+        ManualUserFpsDialog(
+            report = editingSessionTarget,
+            onSave = { updatedFps ->
+                val targetId = editingSessionTarget.id
+                editingFpsSessionId = null
+                onUpdateUserReportedFps(targetId, updatedFps)
+            },
+            onDismiss = { editingFpsSessionId = null }
+        )
+    }
 }
 
 @Composable
@@ -330,16 +420,28 @@ private fun GameDetailHeroCard(
         color = SurfaceTitanium,
         border = BorderStroke(1.dp, SurfaceTitaniumBorder)
     ) {
+        val suppressHeavyGraphics = rememberSuppressHeavyGraphics()
+        LaunchedEffect(suppressHeavyGraphics) {
+            if (suppressHeavyGraphics) {
+                ZeroXWorkloadCounters.lowEndBackdropBitmapsSkipped.incrementAndGet()
+            }
+        }
         Box(modifier = Modifier.fillMaxWidth()) {
             Box(modifier = Modifier.matchParentSize()) {
-                Image(
-                    painter = painterResource(id = R.drawable.img_gaming_arena_banner),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .alpha(0.38f)
-                )
+                if (!suppressHeavyGraphics) {
+                    val detailBanner = remember(game.name, game.packageName) {
+                        ZeroXArtworkRegistry.resolveGameBannerResId(game, alternate = true)
+                            ?: ZeroXArtworkRegistry.BATTLE_CYAN
+                    }
+                    Image(
+                        painter = painterResource(id = detailBanner),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .alpha(0.54f)
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -616,7 +718,8 @@ private fun GameDetailProfileSection(
 
 @Composable
 private fun GameDetailSessionsSection(
-    sessions: List<BenchmarkSessionReport>
+    sessions: List<BenchmarkSessionReport>,
+    onEditSessionUserFps: ((BenchmarkSessionReport) -> Unit)? = null
 ) {
     Surface(
         modifier = Modifier
@@ -666,11 +769,22 @@ private fun GameDetailSessionsSection(
                     val dateStr = SimpleDateFormat("MMM d · HH:mm", Locale.US).format(Date(session.startTimeMs))
                     val tempStr = if (session.peakTempC > 0f) "${session.peakTempC.toInt()}°C peak" else "Temp N/A"
                     val pingStr = if (session.avgPingMs >= 0) "${session.avgPingMs}ms avg" else "Ping N/A"
+                    val userFpsStr = session.userReportedFps?.takeIf { it > 0f }?.let {
+                        " · User-Reported ${ManualFpsValidator.formatFps(it)} FPS"
+                    }.orEmpty()
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(SurfaceTitaniumElevated)
+                            .let { mod ->
+                                if (onEditSessionUserFps != null) {
+                                    mod.clickable { onEditSessionUserFps(session) }
+                                } else {
+                                    mod
+                                }
+                            }
                             .padding(horizontal = 12.dp, vertical = 9.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
@@ -685,10 +799,10 @@ private fun GameDetailSessionsSection(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "$tempStr · $pingStr",
-                                color = MetallicSilverMuted,
+                                text = "$tempStr · $pingStr$userFpsStr",
+                                color = if (userFpsStr.isNotEmpty()) ZeroXAccentSoft else MetallicSilverMuted,
                                 fontSize = 10.5.sp,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }

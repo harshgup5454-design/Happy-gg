@@ -64,11 +64,11 @@ fun PremiumScreen(
             // Hero Header
             item {
                 GameBoostHeroCard(
-                    accentStart = AmberWarning,
-                    accentEnd = ZeroXAccent,
-                    backgroundResId = R.drawable.img_esports_pro_vip,
+                    accentStart = ZeroXAmberBright,
+                    accentEnd = ZeroXAccentBright,
+                    backgroundResId = ZeroXArtworkRegistry.HUNTER_PROMO,
                     rightAlignedArtwork = true,
-                    artworkAspectRatio = 16f / 9f
+                    artworkAspectRatio = 0.85f
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),

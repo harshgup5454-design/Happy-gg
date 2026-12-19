@@ -223,14 +223,19 @@ object ThermalMonitor {
         else -> "Unknown/unavailable"
     }
 
-    fun getThermalSnapshot(context: Context): ThermalSnapshot {
+    fun getThermalSnapshot(
+        context: Context,
+        preFetchedStats: DeviceStats? = null
+    ): ThermalSnapshot {
         val appContext = context.applicationContext
         val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val effectiveSdk = apiVersionOverrideForTesting ?: Build.VERSION.SDK_INT
 
         // 1. Event-driven or queried thermal status
         val statusOverride = thermalStatusOverrideForTesting
-        val status = statusOverride ?: if (effectiveSdk >= Build.VERSION_CODES.Q && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && pm != null) {
+        val status = statusOverride ?: if (preFetchedStats != null && preFetchedStats.isThermalStatusSupported) {
+            preFetchedStats.powerManagerThermalStatusCode
+        } else if (effectiveSdk >= Build.VERSION_CODES.Q && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && pm != null) {
             try {
                 if (simulateSecurityExceptionForTesting) {
                     throw SecurityException("Simulated SecurityException on currentThermalStatus")
@@ -250,7 +255,12 @@ object ThermalMonitor {
 
         // 2. Thermal Headroom with 10s rate limit preserved via DeviceMonitor
         val headroomOverride = thermalHeadroomOverrideForTesting
-        val stats = DeviceMonitor.getDeviceStatsCached(appContext, maxAgeMs = 1500L, includeThermalHeadroom = true)
+        val stats = if (preFetchedStats != null) {
+            ZeroXWorkloadCounters.overlayThermalReuseSkips.incrementAndGet()
+            preFetchedStats
+        } else {
+            DeviceMonitor.getDeviceStatsCached(appContext, maxAgeMs = 1500L, includeThermalHeadroom = true)
+        }
         val rawHeadroom = headroomOverride ?: stats.thermalHeadroom
         val isHeadroomFinite = !rawHeadroom.isNaN() && rawHeadroom.isFinite() && rawHeadroom >= 0f
         val headroom = if (isHeadroomFinite) rawHeadroom else -1f
@@ -287,18 +297,24 @@ object ThermalMonitor {
         var isBatteryFallback = false
 
         if (batteryOverride == null) {
-            try {
-                val batteryIntent = appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-                val tempInt = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
-                if (tempInt > 0) {
-                    val converted = tempInt / 10.0f
-                    // Validate temperature sensor range: 5.0°C to 80.0°C
-                    if (converted in 5.0f..80.0f) {
-                        batteryTemp = converted
-                        recordBatteryTempSample(converted)
+            val preFetchedBattery = preFetchedStats?.batteryTemperatureC ?: 0f
+            if (preFetchedBattery in 5.0f..80.0f) {
+                batteryTemp = preFetchedBattery
+                recordBatteryTempSample(preFetchedBattery)
+            } else {
+                try {
+                    val batteryIntent = appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                    val tempInt = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
+                    if (tempInt > 0) {
+                        val converted = tempInt / 10.0f
+                        // Validate temperature sensor range: 5.0°C to 80.0°C
+                        if (converted in 5.0f..80.0f) {
+                            batteryTemp = converted
+                            recordBatteryTempSample(converted)
+                        }
                     }
-                }
-            } catch (_: Exception) {}
+                } catch (_: Exception) {}
+            }
         } else {
             if (batteryTemp in 5.0f..80.0f) {
                 recordBatteryTempSample(batteryTemp)

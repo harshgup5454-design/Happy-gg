@@ -30,14 +30,19 @@
         </intent>
         <!-- OEM Game Space / Turbo packages queried explicitly for companion guidance -->
         <package android:name="com.samsung.android.game.gamehome" />
+        <package android:name="com.samsung.android.game.gametools" />
         <package android:name="com.miui.securitycenter" />
+        <package android:name="com.miui.gamebooster" />
+        <package android:name="com.xiaomi.gamecenter" />
         <package android:name="com.heos.gameSpace" />
         <package android:name="com.coloros.gamespace" />
         <package android:name="com.vivo.gamecube" />
         <package android:name="com.asus.armourycrate" />
+        <package android:name="com.asus.armourycreate" />
         <package android:name="com.motorola.gametime" />
         <package android:name="com.cn.redmagic.gamecenter" />
         <package android:name="com.redmagic.gamespace" />
+        <package android:name="cn.nubia.gamespace" />
     </queries>
 
     <application

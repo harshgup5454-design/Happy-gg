@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -57,6 +58,7 @@ import com.example.ads.GoogleAdMobManager
 import com.example.ads.InterstitialAdManager
 import com.example.ads.InterstitialEligibilityContext
 import com.example.billing.GooglePlayBillingManager
+import com.example.commandcenter.PowerEfficiencyEngine
 import com.example.companion.GamingCompanionNotifier
 import com.example.companion.GamingCompanionPreferences
 import com.example.companion.GamingCompanionScheduler
@@ -96,6 +98,9 @@ sealed class Screen(
         fun createRoute(gameId: String): String = "game_detail/${android.net.Uri.encode(gameId)}"
     }
     object GamePreparation : Screen("game_preparation", "Game Preparation", Icons.Default.FlashOn)
+    object PhoneCleanup : Screen("phone_cleanup", "Clean Up Your Phone", Icons.Default.CleaningServices)
+    object DeviceIq : Screen("device_iq", "Device IQ", Icons.Default.Memory)
+    object CommandCenter : Screen("command_center", "Command Center", Icons.Default.Terminal)
     object About : Screen("about", "About", Icons.Default.Info)
     object HelpFaq : Screen("help_faq", "Help", Icons.AutoMirrored.Filled.HelpOutline)
     object Profile : Screen("profile", "Profile", Icons.Default.Person)
@@ -188,6 +193,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            LowEndModeManager.setTrimMemoryPressure(applicationContext, true)
+            viewModelRef?.refreshPowerEfficiencySnapshot(applicationContext)
+        }
         trimTransientCachesForMemoryLevel(level, viewModelRef)
     }
 
@@ -223,14 +232,20 @@ class MainActivity : ComponentActivity() {
                 val latestOnboardingCompleted by rememberUpdatedState(isOnboardingCompleted)
                 val latestShowSplash by rememberUpdatedState(showSplash)
 
+                var hasPausedSinceInitialStart by remember { mutableStateOf(false) }
+
                 LaunchedEffect(Unit) {
-                    GooglePlayBillingManager.initialize(applicationContext)
-                    GamingCompanionNotifier.ensureNotificationChannels(applicationContext)
-                    val companionSettings = GamingCompanionPreferences.getSettings(applicationContext)
-                    GamingCompanionScheduler.syncAllSchedules(applicationContext, companionSettings)
                     viewModel.refreshStats(applicationContext)
                     viewModel.syncInstalledGameStatuses(applicationContext)
-                    viewModel.refreshDeviceControlData(applicationContext)
+                    viewModel.refreshDeviceControlData(applicationContext, force = true)
+                    viewModel.refreshUsageAccessStatus(applicationContext)
+                    viewModel.checkPendingRecoveryOnResume(applicationContext)
+                    launch(kotlinx.coroutines.Dispatchers.IO) {
+                        GamingCompanionNotifier.ensureNotificationChannels(applicationContext)
+                        val companionSettings = GamingCompanionPreferences.getSettings(applicationContext)
+                        GamingCompanionScheduler.syncAllSchedules(applicationContext, companionSettings)
+                    }
+                    GooglePlayBillingManager.initialize(applicationContext)
                 }
 
                 val pendingCompanionAck by pendingCompanionAckState
@@ -263,11 +278,15 @@ class MainActivity : ComponentActivity() {
                         when (event) {
                             Lifecycle.Event.ON_RESUME -> {
                                 GamingOverlayService.setAppForeground(true)
+                                PowerEfficiencyEngine.onAppLifecycleChanged(applicationContext, isBackgrounded = false)
                                 InterstitialAdManager.onAppForegrounded()
                                 GooglePlayBillingManager.onAppForegrounded()
-                                viewModel.refreshStats(applicationContext)
-                                viewModel.refreshDeviceControlData(applicationContext)
-                                viewModel.checkPendingRecoveryOnResume(applicationContext)
+                                if (hasPausedSinceInitialStart) {
+                                    viewModel.refreshStatsIfStale(applicationContext)
+                                    viewModel.refreshDeviceControlData(applicationContext, force = false)
+                                    viewModel.refreshPowerEfficiencySnapshot(applicationContext)
+                                    viewModel.checkPendingRecoveryOnResume(applicationContext)
+                                }
                                 val online = GoogleAdMobManager.refreshNetworkStatus(applicationContext)
                                 val eligibleForAds = isAdSdkStartupEligible(
                                     isOnboardingCompleted = latestOnboardingCompleted,
@@ -301,7 +320,9 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             Lifecycle.Event.ON_PAUSE -> {
+                                hasPausedSinceInitialStart = true
                                 GamingOverlayService.setAppForeground(false)
+                                PowerEfficiencyEngine.onAppLifecycleChanged(applicationContext, isBackgrounded = true)
                                 InterstitialAdManager.onAppBackgrounded()
                                 viewModel.stopSmartAimSensors()
                                 viewModel.releaseTransientUiCaches()
@@ -312,6 +333,7 @@ class MainActivity : ComponentActivity() {
                     lifecycleOwner.lifecycle.addObserver(observer)
                     onDispose {
                         GamingOverlayService.setAppForeground(false)
+                        PowerEfficiencyEngine.onAppLifecycleChanged(applicationContext, isBackgrounded = true)
                         InterstitialAdManager.onAppBackgrounded()
                         viewModel.stopSmartAimSensors()
                         lifecycleOwner.lifecycle.removeObserver(observer)
@@ -324,7 +346,7 @@ class MainActivity : ComponentActivity() {
                     Screen.Profiles,
                     Screen.Tools,
                     Screen.Reports,
-                    Screen.Settings
+                    Screen.CommandCenter
                 )
 
                 var isSidebarOpen by remember { mutableStateOf(false) }
@@ -343,11 +365,6 @@ class MainActivity : ComponentActivity() {
                 val isOverlayHudRunning by GamingOverlayService.isServiceRunning.collectAsStateWithLifecycle()
                 val entitlement by MembershipManager.entitlement.collectAsStateWithLifecycle()
                 val adManagerState by GoogleAdMobManager.adState.collectAsStateWithLifecycle()
-
-                LaunchedEffect(Unit) {
-                    viewModel.refreshUsageAccessStatus(applicationContext)
-                    viewModel.checkPendingRecoveryOnResume(applicationContext)
-                }
 
                 val isGamingSessionActive = isBenchmarking || autopilotState.isSessionActive
                 val canStartAdsNow = isAdSdkStartupEligible(
@@ -552,10 +569,10 @@ class MainActivity : ComponentActivity() {
                                                         selectedIcon = Icons.Filled.BarChart
                                                     ),
                                                     ZeroXBottomNavItem(
-                                                        route = Screen.Settings.route,
-                                                        label = "Settings",
-                                                        icon = Screen.Settings.icon,
-                                                        selectedIcon = Screen.Settings.selectedIcon
+                                                        route = Screen.CommandCenter.route,
+                                                        label = Screen.CommandCenter.title,
+                                                        icon = Screen.CommandCenter.icon,
+                                                        selectedIcon = Screen.CommandCenter.selectedIcon
                                                     )
                                                 )
                                             }
@@ -833,6 +850,16 @@ class MainActivity : ComponentActivity() {
                                                 navController.navigate(Screen.Profile.route) {
                                                     launchSingleTop = true
                                                 }
+                                            },
+                                            onNavigateToDeviceIq = {
+                                                navController.navigate(Screen.DeviceIq.route) {
+                                                    launchSingleTop = true
+                                                }
+                                            },
+                                            onNavigateToCommandCenter = {
+                                                navController.navigate(Screen.CommandCenter.route) {
+                                                    launchSingleTop = true
+                                                }
                                             }
                                         )
                                     }
@@ -858,7 +885,7 @@ class MainActivity : ComponentActivity() {
                                                         label = "Live Session",
                                                         gameTitle = autopilotState.targetGameTitle.ifBlank { "Global Gaming Mode" },
                                                         graphicsSettings = autopilotState.activeProfile.displayName,
-                                                        fpsSource = "PowerManager Thermal Telemetry",
+                                                        fpsSource = "None (FPS Unavailable)",
                                                         testNotes = "Started from Gaming Session HUD"
                                                     )
                                                 }
@@ -892,7 +919,22 @@ class MainActivity : ComponentActivity() {
                                                     launchSingleTop = true
                                                 }
                                             },
-                                            onNavigateToPremium = { navController.navigate(Screen.Premium.route) }
+                                            onNavigateToPhoneCleanup = {
+                                                navController.navigate(Screen.PhoneCleanup.route) {
+                                                    launchSingleTop = true
+                                                }
+                                            },
+                                            onNavigateToPremium = { navController.navigate(Screen.Premium.route) },
+                                            onNavigateToDeviceIq = {
+                                                navController.navigate(Screen.DeviceIq.route) {
+                                                    launchSingleTop = true
+                                                }
+                                            },
+                                            onNavigateToCommandCenter = {
+                                                navController.navigate(Screen.CommandCenter.route) {
+                                                    launchSingleTop = true
+                                                }
+                                            }
                                         )
                                     }
                                     composable(Screen.DeviceControl.route) {
@@ -919,7 +961,12 @@ class MainActivity : ComponentActivity() {
                                             onUpdateDndFilter = { ctx, filter -> viewModel.updateDndFilter(ctx, filter) },
                                             onLaunchOemGamingSpace = { ctx -> viewModel.launchOemGamingSpace(ctx) },
                                             onClearMessage = { viewModel.clearProfileApplyMessage() },
-                                            onBackClick = { navController.popBackStack() }
+                                            onBackClick = { navController.popBackStack() },
+                                            onNavigateToDeviceIq = {
+                                                navController.navigate(Screen.DeviceIq.route) {
+                                                    launchSingleTop = true
+                                                }
+                                            }
                                         )
                                     }
                                     composable(Screen.Premium.route) {
@@ -1137,6 +1184,9 @@ class MainActivity : ComponentActivity() {
                                         val benchmarkSeconds by viewModel.benchmarkSeconds.collectAsStateWithLifecycle()
                                         val benchmarkSessions by viewModel.benchmarkSessions.collectAsStateWithLifecycle()
                                         val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
+                                        val deviceIqReport by viewModel.deviceIqReport.collectAsStateWithLifecycle()
+                                        val benchmarkLabResults by viewModel.benchmarkLabResults.collectAsStateWithLifecycle()
+                                        val gameProfiles by viewModel.gameProfiles.collectAsStateWithLifecycle()
                                         ReportsScreen(
                                             stats = deviceStats,
                                             isBenchmarking = isBenchmarking,
@@ -1146,6 +1196,17 @@ class MainActivity : ComponentActivity() {
                                             isAutopilotActive = autopilotState.isSessionActive,
                                             isScanning = isScanning,
                                             protectionStatus = protectionStatus,
+                                            deviceIqReport = deviceIqReport,
+                                            benchmarkLabResults = benchmarkLabResults,
+                                            gameProfiles = gameProfiles,
+                                            onNavigateToDeviceIq = {
+                                                navController.navigate(Screen.DeviceIq.route) {
+                                                    launchSingleTop = true
+                                                }
+                                            },
+                                            onEnsureDeviceIq = {
+                                                viewModel.ensureDeviceIqLoaded(applicationContext)
+                                            },
                                             onStartBenchmark = { label, game, graphics, fpsSource, notes ->
                                                 viewModel.startBenchmarkSession(
                                                     context = applicationContext,
@@ -1168,10 +1229,20 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                     composable(Screen.Settings.route) {
+                                        val lowEndModeState by viewModel.lowEndModeState.collectAsStateWithLifecycle()
+                                        val selfBenchmarkReport by viewModel.selfBenchmarkReport.collectAsStateWithLifecycle()
                                         SettingsScreen(
                                             overlayConfig = overlayConfig,
+                                            lowEndModeState = lowEndModeState,
+                                            selfBenchmarkReport = selfBenchmarkReport,
                                             onUpdateOverlayConfig = { transform ->
                                                 viewModel.updateOverlayConfig(applicationContext, transform)
+                                            },
+                                            onSelectLowEndPreference = { pref ->
+                                                viewModel.setLowEndModePreference(applicationContext, pref)
+                                            },
+                                            onRunSelfBenchmark = {
+                                                viewModel.runSelfOverheadBenchmark(applicationContext)
                                             },
                                             onNavigateToPremium = {
                                                 navController.navigate(Screen.Premium.route)
@@ -1246,6 +1317,8 @@ class MainActivity : ComponentActivity() {
                                     composable(Screen.GameDetail.route) { backStackEntry ->
                                         val gameProfiles by viewModel.gameProfiles.collectAsStateWithLifecycle()
                                         val benchmarkSessions by viewModel.benchmarkSessions.collectAsStateWithLifecycle()
+                                        val deviceIqReport by viewModel.deviceIqReport.collectAsStateWithLifecycle()
+                                        val benchmarkLabResults by viewModel.benchmarkLabResults.collectAsStateWithLifecycle()
                                         val encodedId = backStackEntry.arguments?.getString("gameId").orEmpty()
                                         val gameId = android.net.Uri.decode(encodedId)
                                         val selectedGame = gameProfiles.firstOrNull { it.id == gameId }
@@ -1254,6 +1327,20 @@ class MainActivity : ComponentActivity() {
                                             recordedSessions = benchmarkSessions,
                                             noHudModeEnabled = overlayConfig.noHudModeEnabled,
                                             isHudRunning = isOverlayHudRunning,
+                                            deviceStats = deviceStats,
+                                            deviceIqReport = deviceIqReport,
+                                            benchmarkLabResults = benchmarkLabResults,
+                                            onUpdateUserReportedFps = { sessionId, userFps ->
+                                                viewModel.updateSessionUserReportedFps(sessionId, userFps)
+                                            },
+                                            onNavigateToDeviceIq = {
+                                                navController.navigate(Screen.DeviceIq.route) {
+                                                    launchSingleTop = true
+                                                }
+                                            },
+                                            onEnsureDeviceIq = {
+                                                viewModel.ensureDeviceIqLoaded(applicationContext)
+                                            },
                                             onLaunchGame = { target ->
                                                 InterstitialAdManager.showIfReadyAndContinue(
                                                     activity = this@MainActivity,
@@ -1324,6 +1411,76 @@ class MainActivity : ComponentActivity() {
                                                 GamePreparationManager.openDeveloperOptions(this@MainActivity)
                                             },
                                             onBackClick = { navController.popBackStack() }
+                                        )
+                                    }
+                                    composable(Screen.DeviceIq.route) {
+                                        val deviceIqReport by viewModel.deviceIqReport.collectAsStateWithLifecycle()
+                                        val isDeviceIqRefreshing by viewModel.isDeviceIqRefreshing.collectAsStateWithLifecycle()
+                                        DeviceIqScreen(
+                                            report = deviceIqReport,
+                                            isRefreshing = isDeviceIqRefreshing,
+                                            onRefresh = { force -> viewModel.refreshDeviceIq(applicationContext, force) },
+                                            onBackClick = { navController.popBackStack() }
+                                        )
+                                    }
+                                    composable(Screen.PhoneCleanup.route) {
+                                        PhoneCleanupScreen(
+                                            onBackClick = { navController.popBackStack() }
+                                        )
+                                    }
+                                    composable(Screen.CommandCenter.route) {
+                                        val commandCenterState by viewModel.commandCenterState.collectAsStateWithLifecycle()
+                                        LaunchedEffect(Unit) {
+                                            viewModel.ensureCommandCenterLoaded(applicationContext)
+                                        }
+                                        CommandCenterScreen(
+                                            uiState = commandCenterState,
+                                            onBackClick = { navController.popBackStack() },
+                                            onInputChanged = { text -> viewModel.updateCommandCenterInput(applicationContext, text) },
+                                            onAnalyzeCommand = { overrideText ->
+                                                viewModel.analyzeCommandCenterInput(
+                                                    context = applicationContext,
+                                                    inputOverride = overrideText,
+                                                    activity = this@MainActivity
+                                                )
+                                            },
+                                            onExecutePlan = {
+                                                viewModel.executeActiveCommandCenterPlan(
+                                                    context = applicationContext,
+                                                    activity = this@MainActivity
+                                                )
+                                            },
+                                            onCancelPlan = { viewModel.cancelCommandCenterExecution(applicationContext) },
+                                            onRestoreSessionSettings = { viewModel.restoreFromCommandCenter(applicationContext) },
+                                            onSelectOperatingMode = { mode -> viewModel.selectCommandCenterMode(applicationContext, mode) },
+                                            onToggleThermalGuard = { enabled -> viewModel.setCommandCenterThermalGuard(applicationContext, enabled) },
+                                            onToggleBatteryGuard = { enabled -> viewModel.setCommandCenterBatteryGuard(applicationContext, enabled) },
+                                            onSaveConfig = { viewModel.saveCommandCenterConfig(applicationContext) },
+                                            onLoadConfig = { cfg ->
+                                                viewModel.loadSavedCommandCenterConfig(
+                                                    context = applicationContext,
+                                                    config = cfg,
+                                                    activity = this@MainActivity
+                                                )
+                                            },
+                                            onDeleteConfig = { cfgId -> viewModel.deleteSavedCommandCenterConfig(applicationContext, cfgId) },
+                                            onClearHistory = { viewModel.clearCommandCenterHistory(applicationContext) },
+                                            onDismissBanner = { viewModel.clearCommandCenterBanner() },
+                                            onOpenPermissionSettings = { permType ->
+                                                if (!PermissionManager.openPermissionSettings(this@MainActivity, permType)) {
+                                                    navController.navigate(Screen.PermissionCenter.route) {
+                                                        launchSingleTop = true
+                                                    }
+                                                }
+                                            },
+                                            onNavigateRoute = { target ->
+                                                when (target) {
+                                                    "phone_cleanup" -> navController.navigate(Screen.PhoneCleanup.route) { launchSingleTop = true }
+                                                    "reports" -> navController.navigate(Screen.Reports.route) { launchSingleTop = true }
+                                                    "device_iq" -> navController.navigate(Screen.DeviceIq.route) { launchSingleTop = true }
+                                                    else -> Unit
+                                                }
+                                            }
                                         )
                                     }
                                             }

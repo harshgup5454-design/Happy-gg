@@ -49,7 +49,8 @@ fun DeviceControlScreen(
     onUpdateDndFilter: (Context, Int) -> Unit,
     onLaunchOemGamingSpace: (Context) -> Boolean,
     onClearMessage: () -> Unit,
-    onBackClick: () -> Unit
+    onBackClick: () -> Unit,
+    onNavigateToDeviceIq: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var selectedProfileForDialog by remember { mutableStateOf<ProfileType?>(null) }
@@ -80,15 +81,16 @@ fun DeviceControlScreen(
             item {
                 GameBoostScreenHeader(
                     title = "Device Control",
+                    subtitle = "Thermal, battery & reversible system controls",
                     icon = Icons.Default.Tune,
-                    iconTint = ZeroXAccentBright,
+                    iconTint = ZeroXAmberBright,
                     onBackClick = onBackClick,
                     backButtonTestTag = "device_control_back_button",
                     trailingContent = {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = SurfaceTitaniumElevated,
-                            border = BorderStroke(1.dp, SurfaceTitaniumBorder),
+                            border = BorderStroke(1.dp, ZeroXAmber.copy(alpha = 0.48f)),
                             modifier = Modifier
                                 .size(48.dp)
                                 .clip(RoundedCornerShape(12.dp))
@@ -98,10 +100,19 @@ fun DeviceControlScreen(
                                 }
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Refresh Capabilities", tint = TextPrimary, modifier = Modifier.size(20.dp))
+                                Icon(Icons.Default.Refresh, contentDescription = "Refresh Capabilities", tint = ZeroXAmberBright, modifier = Modifier.size(20.dp))
                             }
                         }
                     }
+                )
+            }
+
+            item {
+                ZeroXMascotGuidanceCard(
+                    screenKey = ZeroXGuidanceTips.KEY_DEVICE_CONTROL,
+                    title = "Safe, Reversible Controls",
+                    message = "Everything applied here is tracked so ZeroX can restore your previous brightness, DND, and rotation settings.",
+                    accentColor = ZeroXAmberBright
                 )
             }
 
@@ -122,7 +133,8 @@ fun DeviceControlScreen(
             item {
                 DeviceCapabilityIntelligenceCard(
                     profile = capabilityProfile,
-                    onProbe = { onProbeCapabilities(context) }
+                    onProbe = { onProbeCapabilities(context) },
+                    onOpenDeviceIq = onNavigateToDeviceIq
                 )
             }
 
@@ -1038,7 +1050,8 @@ fun RestoreTransparencyCard(
 @Composable
 fun DeviceCapabilityIntelligenceCard(
     profile: DeviceCapabilityProfile?,
-    onProbe: () -> Unit
+    onProbe: () -> Unit,
+    onOpenDeviceIq: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     GameBoostSurfaceCard(
@@ -1197,6 +1210,28 @@ fun DeviceCapabilityIntelligenceCard(
                             }
                         }
                     }
+                }
+            }
+            if (onOpenDeviceIq != null) {
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = onOpenDeviceIq,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("device_control_open_device_iq_button"),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, ZeroXAccentBright.copy(alpha = 0.6f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MetallicSilver)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Memory,
+                        contentDescription = null,
+                        tint = ZeroXAccentBright,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Open Full Device IQ", fontWeight = FontWeight.SemiBold, color = TextPrimary)
                 }
             }
         }

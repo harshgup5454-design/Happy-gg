@@ -453,6 +453,34 @@ open class DefaultAdManager(
     }
 }
 
+internal object AdRetryPolicy {
+    const val MAX_AUTO_RETRIES = 3
+    private val RETRY_DELAYS_MS = longArrayOf(
+        30_000L,
+        60_000L,
+        120_000L
+    )
+
+    fun isRetryableErrorCode(errorCode: Int?): Boolean {
+        return when (errorCode) {
+            AdRequest.ERROR_CODE_INVALID_REQUEST,
+            AdRequest.ERROR_CODE_APP_ID_MISSING -> false
+            else -> true
+        }
+    }
+
+    fun computeRetryDelayMs(
+        status: AdLoadStatus,
+        consecutiveFailures: Int,
+        errorCode: Int?
+    ): Long? {
+        if (status != AdLoadStatus.NO_FILL && status != AdLoadStatus.FAILED) return null
+        if (!isRetryableErrorCode(errorCode)) return null
+        if (consecutiveFailures <= 0 || consecutiveFailures > MAX_AUTO_RETRIES) return null
+        return RETRY_DELAYS_MS[(consecutiveFailures - 1).coerceIn(0, RETRY_DELAYS_MS.lastIndex)]
+    }
+}
+
 internal fun classifyAdError(errorCode: Int, message: String, domain: String): Pair<AdLoadStatus, String> {
     return when (errorCode) {
         AdRequest.ERROR_CODE_NO_FILL -> {

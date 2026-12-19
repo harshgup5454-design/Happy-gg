@@ -274,6 +274,9 @@ interface GameSpaceDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertGameProfile(profile: GameProfileEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertGameProfiles(profiles: List<GameProfileEntity>)
+
     @Query("DELETE FROM game_profiles WHERE id = :id")
     suspend fun deleteGameProfile(id: String)
 

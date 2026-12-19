@@ -1,11 +1,13 @@
 package com.example.viewmodel
 
+import android.app.Activity
 import android.app.Application
 import android.content.Context
 import android.os.SystemClock
 import androidx.annotation.VisibleForTesting
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.commandcenter.*
 import com.example.data.*
 import com.example.service.GamingOverlayService
 import com.example.smartgaming.*
@@ -263,17 +265,101 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
     private var startBatteryLevel = 100
     private var startThermalStatus = "Normal"
 
-    fun refreshStats(context: Context) {
+    private var refreshStatsJob: Job? = null
+    private var refreshDeviceControlJob: Job? = null
+    @Volatile
+    private var lastSyncedAdvisorSignature: String = ""
+    @Volatile
+    private var lastRefreshStatsElapsedMs: Long = 0L
+    @Volatile
+    private var lastControlRefreshElapsedMs: Long = 0L
+
+    val lowEndModeState: StateFlow<LowEndModeState> = LowEndModeManager.state
+    val selfBenchmarkReport: StateFlow<SelfOverheadBenchmarkReport?> = ZeroXSelfBenchmarkEngine.lastReport
+
+    fun setLowEndModePreference(context: Context, preference: LowEndModePreference) {
+        val state = LowEndModeManager.setPreference(
+            context = context.applicationContext,
+            preference = preference,
+            capabilityProfile = _deviceCapabilityProfile.value,
+            deviceStats = _deviceStats.value
+        )
+        SmartAimOptimizerEngine.reconcileSensorRegistration()
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                refreshStatsInternal(context)
+                ThermalMonitor.getThermalSnapshot(context.applicationContext, preFetchedStats = _deviceStats.value).let { snap ->
+                    AdaptivePolicyEngine.evaluate(
+                        capabilityProfile = _deviceCapabilityProfile.value,
+                        thermalSnapshot = snap,
+                        isLowMemory = _deviceStats.value.isLowMemory,
+                        availableRamGb = _deviceStats.value.availableMemoryGb.toDouble(),
+                        lowEndModeActive = state.isActive
+                    )
+                    PowerEfficiencyEngine.evaluate(
+                        context = context.applicationContext,
+                        capabilityProfile = _deviceCapabilityProfile.value,
+                        stats = _deviceStats.value,
+                        thermalSnapshot = snap
+                    )
+                }
+            } catch (_: Exception) {}
+        }
+        commandCenterController.refreshPowerEfficiency(
+            context = context.applicationContext,
+            knownGames = gameProfiles.value,
+            capabilityProfile = _deviceCapabilityProfile.value,
+            stats = _deviceStats.value
+        )
+    }
+
+    fun runSelfOverheadBenchmark(context: Context) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                ZeroXSelfBenchmarkEngine.runSelfBenchmark(
+                    context = context.applicationContext,
+                    deviceStatsOverride = _deviceStats.value.takeIf { it.totalMemoryGb > 0f }
+                )
             } catch (_: Exception) {}
         }
     }
 
+    fun refreshStats(context: Context) {
+        if (refreshStatsJob?.isActive == true) {
+            ZeroXWorkloadCounters.refreshStatsCoalescedSkips.incrementAndGet()
+            return
+        }
+        refreshStatsJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                refreshStatsInternal(context)
+                lastRefreshStatsElapsedMs = SystemClock.elapsedRealtime()
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun refreshStatsIfStale(context: Context, minIntervalMs: Long = 4_000L) {
+        val now = SystemClock.elapsedRealtime()
+        if (refreshStatsJob?.isActive == true ||
+            (lastRefreshStatsElapsedMs > 0L && (now - lastRefreshStatsElapsedMs) < minIntervalMs)
+        ) {
+            ZeroXWorkloadCounters.refreshStatsCoalescedSkips.incrementAndGet()
+            return
+        }
+        refreshStats(context)
+    }
+
     private suspend fun refreshStatsInternal(context: Context): DeviceStats = withContext(Dispatchers.IO) {
-        val stats = DeviceMonitor.getDeviceStatsCached(context, maxAgeMs = 1_500L)
+        ZeroXWorkloadCounters.refreshStatsExecutions.incrementAndGet()
+        val (stats, netStats) = coroutineScope {
+            val statsDeferred = async { DeviceMonitor.getDeviceStatsCached(context, maxAgeMs = 1_500L) }
+            val netDeferred = async { NetworkMonitor.getNetworkStats(context) }
+            statsDeferred.await() to netDeferred.await()
+        }
         _deviceStats.update { stats }
+        LowEndModeManager.refresh(
+            context = context,
+            capabilityProfile = _deviceCapabilityProfile.value,
+            deviceStats = stats
+        )
 
         val protection = GamingProtectionEngine.evaluate(
             stats = stats,
@@ -288,7 +374,6 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
             precomputedProtection = protection
         )
 
-        val netStats = NetworkMonitor.getNetworkStats(context)
         val mergedNet = run {
             val current = _networkStats.value
             netStats.copy(
@@ -318,21 +403,27 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
         SmartGamingManager.updateNetworkTelemetry(mergedNet)
         SmartGamingManager.refreshUsageAccessStatus(context)
 
-        val healthReport = ZeroXSmartIntelligenceEngine.collectAndEvaluate(
-            context = context,
-            existingNetworkStats = mergedNet,
-            sessionSeconds = _benchmarkSeconds.value,
-            longSessionThresholdMinutes = overlayConfig.value.longSessionReminderMinutes,
-            statsOverride = stats,
-            precomputedProtection = protection,
-            reuseExistingNetworkStats = true
-        )
+        val (healthReport, cpuSnapshot) = coroutineScope {
+            val healthDeferred = async {
+                ZeroXSmartIntelligenceEngine.collectAndEvaluate(
+                    context = context,
+                    existingNetworkStats = mergedNet,
+                    sessionSeconds = _benchmarkSeconds.value,
+                    longSessionThresholdMinutes = overlayConfig.value.longSessionReminderMinutes,
+                    statsOverride = stats,
+                    precomputedProtection = protection,
+                    reuseExistingNetworkStats = true
+                )
+            }
+            val cpuDeferred = async {
+                CpuTelemetryEngine.collectSnapshot(
+                    context = context,
+                    deviceStats = stats
+                )
+            }
+            healthDeferred.await() to cpuDeferred.await()
+        }
         _deviceHealthReport.update { healthReport }
-
-        val cpuSnapshot = CpuTelemetryEngine.collectSnapshot(
-            context = context,
-            deviceStats = stats
-        )
         _cpuTelemetry.update { cpuSnapshot }
 
         // Routine refresh reads fast display/battery/compatibility telemetry without recursive storage scans.
@@ -356,8 +447,12 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
         _activeRecommendations.update { recs }
 
         if (recs.isNotEmpty()) {
-            viewModelScope.launch {
-                gameSpaceRepository.syncActiveAdvisorRecommendations(recs)
+            val signature = recs.joinToString("|") { "${it.ruleId}:${it.severity.name}:${it.measuredFact}" }
+            if (signature != lastSyncedAdvisorSignature) {
+                lastSyncedAdvisorSignature = signature
+                viewModelScope.launch(Dispatchers.IO) {
+                    gameSpaceRepository.syncActiveAdvisorRecommendations(recs)
+                }
             }
         }
     }
@@ -372,7 +467,8 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun resetDismissedAdvisorRules() {
         _dismissedRuleIds.update { emptySet() }
-        viewModelScope.launch {
+        lastSyncedAdvisorSignature = ""
+        viewModelScope.launch(Dispatchers.IO) {
             gameSpaceRepository.resetDismissedAdvisorRecommendations()
             evaluateAdvisorRules()
         }
@@ -769,11 +865,15 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
     fun syncInstalledGameStatuses(context: Context) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                val changedProfiles = mutableListOf<GameProfile>()
                 for (profile in gameProfiles.value) {
                     val isInst = GameSpaceManager.isPackageInstalled(context, profile.packageName)
                     if (profile.isInstalled != isInst) {
-                        gameSpaceRepository.saveProfile(profile.copy(isInstalled = isInst))
+                        changedProfiles.add(profile.copy(isInstalled = isInst))
                     }
+                }
+                if (changedProfiles.isNotEmpty()) {
+                    gameSpaceRepository.saveProfilesBatch(changedProfiles)
                 }
             } catch (_: Exception) {}
         }
@@ -1184,7 +1284,7 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
             packageName = targetPackage,
             graphicsSettings = selectedProfile?.recommendedGraphics ?: profileType.displayName,
             autopilotMode = profileType.displayName,
-            fpsSource = "PowerManager Thermal Telemetry",
+            fpsSource = "None (FPS Unavailable)",
             testNotes = "Gaming session launched via Command Center (${profileType.displayName})."
         )
 
@@ -1285,7 +1385,7 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
                         packageName = profile.packageName,
                         graphicsSettings = profile.recommendedGraphics,
                         autopilotMode = if (SmartGamingManager.autopilotState.value.isAutopilotEnabled) mappedProfileType.displayName else "Manual",
-                        fpsSource = "PowerManager Thermal Telemetry (Target Note: ${profile.fpsLock} FPS)",
+                        fpsSource = "None (FPS Unavailable)",
                         testNotes = "Launched directly from Gaming Space. Mode: ${profile.performanceMode.displayName}"
                     )
                 }
@@ -1315,7 +1415,7 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
         activeAutopilotMode = autopilotMode
         activeSessionStartTimeMs = System.currentTimeMillis()
         activeSessionStartElapsedMs = SystemClock.elapsedRealtime()
-        activeFpsSource = fpsSource
+        activeFpsSource = normalizeExternalFpsSource(fpsSource)
         activeObservedAvgFps = observedAvgFps
         activeObservedMinFps = observedMinFps
         activeTestNotes = testNotes
@@ -1542,10 +1642,16 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
         val capturedAutopilotMode = activeAutopilotMode
         val capturedStartBattery = startBatteryLevel
         val capturedStartThermal = startThermalStatus
-        val capturedFpsSource = activeFpsSource
+        val capturedFpsSource = normalizeExternalFpsSource(activeFpsSource)
         val capturedNotes = activeTestNotes
-        val effectiveAvgFps = finalObservedAvgFps ?: activeObservedAvgFps
-        val effectiveMinFps = finalObservedMinFps ?: activeObservedMinFps
+        val rawObservedAvgFps = finalObservedAvgFps ?: activeObservedAvgFps
+        val rawObservedMinFps = finalObservedMinFps ?: activeObservedMinFps
+        val validatedUserReportedFps = rawObservedAvgFps?.let { avg ->
+            (ManualFpsValidator.validateNumber(avg) as? ManualFpsValidationResult.Valid)?.fps
+        }
+        val validatedObservedMinFps = rawObservedMinFps?.let { min ->
+            (ManualFpsValidator.validateNumber(min) as? ManualFpsValidationResult.Valid)?.fps
+        }
 
         viewModelScope.launch {
             try {
@@ -1575,7 +1681,16 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
             val avgJitter = currentSnapshots.avgJitterMs()
             val peakStatus = currentSnapshots.peakThermalStatus ?: endStats.powerManagerThermalStatus
             val throttling = peakStatus.contains("Severe") || peakStatus.contains("Critical") || peakStatus.contains("Moderate")
-            val frameTime = if (effectiveAvgFps != null && effectiveAvgFps > 0f) 1000f / effectiveAvgFps else null
+
+            val finalNotes = buildString {
+                if (capturedNotes.isNotBlank()) {
+                    append(capturedNotes.trim())
+                }
+                if (validatedObservedMinFps != null) {
+                    if (isNotEmpty()) append(" ")
+                    append("User-observed 1% low/min FPS: ${ManualFpsValidator.formatFps(validatedObservedMinFps)} FPS (manual overlay note).")
+                }
+            }
 
             val peakTempText = if (peakTemp > 0f) "${peakTemp}°C" else "N/A"
             val conclusion = if (throttling) {
@@ -1606,11 +1721,12 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
                 avgJitterMs = avgJitter,
                 displayRefreshRateHz = endStats.displayRefreshRate,
                 fpsMeasurementSource = capturedFpsSource,
-                measuredAvgFps = effectiveAvgFps,
-                measuredMinFps = effectiveMinFps,
-                measuredFrameTimeMs = if (frameTime != null) String.format(java.util.Locale.US, "%.1f", frameTime).toFloat() else null,
+                measuredAvgFps = null, // External game FPS is never auto-measured or populated from manual input
+                measuredMinFps = null,
+                measuredFrameTimeMs = null,
+                userReportedFps = validatedUserReportedFps,
                 throttlingObserved = throttling,
-                testNotes = capturedNotes,
+                testNotes = finalNotes,
                 conclusion = conclusion,
                 snapshots = snapshots
             )
@@ -1728,6 +1844,12 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
     private val _deviceCapabilityProfile = MutableStateFlow<DeviceCapabilityProfile?>(null)
     val deviceCapabilityProfile: StateFlow<DeviceCapabilityProfile?> = _deviceCapabilityProfile.asStateFlow()
 
+    private val _deviceIqReport = MutableStateFlow<DeviceIqReport?>(null)
+    val deviceIqReport: StateFlow<DeviceIqReport?> = _deviceIqReport.asStateFlow()
+
+    private val _isDeviceIqRefreshing = MutableStateFlow(false)
+    val isDeviceIqRefreshing: StateFlow<Boolean> = _isDeviceIqRefreshing.asStateFlow()
+
     private val _currentControlState = MutableStateFlow(SystemControlState())
     val currentControlState: StateFlow<SystemControlState> = _currentControlState.asStateFlow()
 
@@ -1742,19 +1864,81 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch(Dispatchers.IO) {
             val profile = DeviceCapabilityProbe.probe(context, force)
             _deviceCapabilityProfile.update { profile }
+            val evaluated = ZeroXDeviceIqEngine.evaluate(
+                profile = profile,
+                stats = _deviceStats.value,
+                cpuSnapshot = _cpuTelemetry.value
+            )
+            _deviceIqReport.update { evaluated }
         }
     }
 
-    fun refreshDeviceControlData(context: Context) {
+    fun ensureDeviceIqLoaded(context: Context) {
+        if (_deviceIqReport.value == null && !_isDeviceIqRefreshing.value) {
+            refreshDeviceIq(context, forceHardwareRefresh = false)
+        }
+    }
+
+    private fun normalizeExternalFpsSource(rawSource: String): String {
+        val trimmed = rawSource.trim()
+        if (trimmed.isEmpty()) return "None (FPS Unavailable)"
+        return if (trimmed.contains("powermanager", ignoreCase = true)) {
+            "None (FPS Unavailable)"
+        } else {
+            trimmed
+        }
+    }
+
+    fun refreshDeviceIq(context: Context, forceHardwareRefresh: Boolean = false) {
+        if (hasLiveInProcessSession() && _deviceIqReport.value != null && !forceHardwareRefresh) return
         viewModelScope.launch(Dispatchers.IO) {
+            _isDeviceIqRefreshing.update { true }
+            try {
+                val report = ZeroXDeviceIqEngine.collectAndEvaluate(
+                    context = context,
+                    forceHardwareRefresh = forceHardwareRefresh
+                )
+                _deviceCapabilityProfile.update { report.capabilityProfile }
+                _deviceIqReport.update { report }
+            } finally {
+                _isDeviceIqRefreshing.update { false }
+            }
+        }
+    }
+
+    fun refreshDeviceControlData(context: Context, force: Boolean = true) {
+        val now = SystemClock.elapsedRealtime()
+        if (!force && (refreshDeviceControlJob?.isActive == true ||
+                (lastControlRefreshElapsedMs > 0L && (now - lastControlRefreshElapsedMs) < 3_000L))
+        ) {
+            return
+        }
+        if (force && refreshDeviceControlJob?.isActive == true) {
+            return
+        }
+        refreshDeviceControlJob = viewModelScope.launch(Dispatchers.IO) {
             val caps = DeviceControlEngine.detectCapabilities(context)
             val state = DeviceControlEngine.getCurrentControlState(context)
             _deviceCapabilities.update { caps }
             _currentControlState.update { state }
-            if (_deviceCapabilityProfile.value == null) {
-                val profile = DeviceCapabilityProbe.probe(context, false)
-                _deviceCapabilityProfile.update { profile }
+            val existingProfile = _deviceCapabilityProfile.value
+            val profile = existingProfile ?: DeviceCapabilityProbe.probe(context, false).also { probed ->
+                _deviceCapabilityProfile.update { probed }
             }
+            LowEndModeManager.refresh(
+                context = context,
+                capabilityProfile = profile,
+                deviceStats = _deviceStats.value
+            )
+            if (_deviceIqReport.value == null) {
+                val evaluated = ZeroXDeviceIqEngine.evaluate(
+                    profile = profile,
+                    stats = _deviceStats.value,
+                    cpuSnapshot = _cpuTelemetry.value
+                )
+                _deviceIqReport.update { evaluated }
+            }
+            lastControlRefreshElapsedMs = SystemClock.elapsedRealtime()
         }
     }
 
@@ -1763,7 +1947,7 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
         profileType: ProfileType,
         onPermissionRequired: (String) -> Unit
     ) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             val success = DeviceControlEngine.applyProfile(
                 context = context,
                 profileType = profileType,
@@ -1784,7 +1968,7 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun restoreOriginalSystemSettings(context: Context) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             val result = SessionRestorationCoordinator.restoreAllSessionSettings(context, database)
             val success = result.restoredAny || result.clearedBaseline
             refreshDeviceControlData(context)
@@ -2182,11 +2366,192 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    // =========================================================================
+    // ZeroX Boost 2.0 — Master Command Center & Power Efficiency Engine
+    // =========================================================================
+    private val commandCenterController: CommandCenterController by lazy {
+        CommandCenterController(viewModelScope, database)
+    }
+
+    val commandCenterState: StateFlow<CommandCenterUiState> by lazy {
+        commandCenterController.uiState
+    }
+
+    fun ensureCommandCenterLoaded(context: Context) {
+        commandCenterController.ensureInitialized(
+            context = context.applicationContext,
+            knownGames = gameProfiles.value,
+            capabilityProfile = _deviceCapabilityProfile.value,
+            stats = _deviceStats.value.takeIf { it.totalMemoryGb > 0f }
+        )
+    }
+
+    fun refreshPowerEfficiencySnapshot(context: Context) {
+        commandCenterController.refreshPowerEfficiency(
+            context = context.applicationContext,
+            knownGames = gameProfiles.value,
+            capabilityProfile = _deviceCapabilityProfile.value,
+            stats = _deviceStats.value.takeIf { it.totalMemoryGb > 0f }
+        )
+    }
+
+    fun updateCommandCenterInput(context: Context, rawInput: String) {
+        commandCenterController.updateInput(
+            context = context.applicationContext,
+            rawInput = rawInput,
+            knownGames = gameProfiles.value
+        )
+    }
+
+    fun selectCommandCenterMode(context: Context, mode: ZeroXOperatingMode) {
+        commandCenterController.selectOperatingMode(
+            context = context.applicationContext,
+            mode = mode,
+            knownGames = gameProfiles.value,
+            capabilityProfile = _deviceCapabilityProfile.value,
+            stats = _deviceStats.value.takeIf { it.totalMemoryGb > 0f }
+        )
+    }
+
+    fun setCommandCenterThermalGuard(context: Context, enabled: Boolean) {
+        commandCenterController.setThermalGuard(
+            context = context.applicationContext,
+            enabled = enabled,
+            capabilityProfile = _deviceCapabilityProfile.value,
+            stats = _deviceStats.value.takeIf { it.totalMemoryGb > 0f }
+        )
+    }
+
+    fun setCommandCenterBatteryGuard(context: Context, enabled: Boolean) {
+        commandCenterController.setBatteryGuard(
+            context = context.applicationContext,
+            enabled = enabled,
+            capabilityProfile = _deviceCapabilityProfile.value,
+            stats = _deviceStats.value.takeIf { it.totalMemoryGb > 0f }
+        )
+    }
+
+    fun analyzeCommandCenterInput(
+        context: Context,
+        inputOverride: String? = null,
+        activity: Activity? = null
+    ) {
+        commandCenterController.analyzeCommand(
+            context = context.applicationContext,
+            rawOverride = inputOverride,
+            knownGames = gameProfiles.value,
+            benchmarkSessions = benchmarkSessions.value,
+            benchmarkLabResults = benchmarkLabResults.value,
+            activity = activity
+        )
+    }
+
+    fun executeActiveCommandCenterPlan(
+        context: Context,
+        activity: Activity? = null
+    ) {
+        val appContext = context.applicationContext
+        commandCenterController.confirmAndExecutePlan(
+            context = appContext,
+            activity = activity,
+            onSuspendZeroXWorkload = {
+                pauseBenchmarkPolling()
+                stopSmartAimSensors()
+                releaseTransientUiCaches()
+            },
+            onStartTrackedSession = { gameTitle, profileType, preferNoHud ->
+                val matched = MasterCommandOrchestrator.resolveGameProfile(gameTitle, gameProfiles.value)
+                if (preferNoHud || overlayConfig.value.noHudModeEnabled) {
+                    startGamingSessionNoHud(
+                        context = appContext,
+                        selectedProfile = matched,
+                        selectedGameTitle = gameTitle,
+                        profileType = profileType,
+                        allowWithoutGameLaunch = true
+                    )
+                } else {
+                    startGamingSessionWithOverlay(
+                        context = appContext,
+                        selectedProfile = matched,
+                        selectedGameTitle = gameTitle,
+                        profileType = profileType,
+                        allowWithoutOverlay = !PermissionManager.isOverlayPermissionGranted(appContext),
+                        allowWithoutGameLaunch = true
+                    )
+                }
+            },
+            onAfterExecution = {
+                refreshDeviceControlData(appContext, force = true)
+                syncGamePreparationStateFromDisk(appContext)
+                checkPendingRecoveryOnResume(appContext)
+            }
+        )
+    }
+
+    fun cancelCommandCenterExecution(context: Context) {
+        commandCenterController.cancelActivePlanOrExecution(context.applicationContext)
+    }
+
+    fun restoreFromCommandCenter(context: Context) {
+        val appContext = context.applicationContext
+        commandCenterController.restoreSessionSettings(
+            context = appContext,
+            onAfterRestore = {
+                refreshDeviceControlData(appContext, force = true)
+                syncGamePreparationStateFromDisk(appContext)
+                checkPendingRecoveryOnResume(appContext)
+            }
+        )
+    }
+
+    fun saveCommandCenterConfig(context: Context, customName: String? = null) {
+        commandCenterController.saveCurrentPlanAsConfig(context.applicationContext, customName)
+    }
+
+    fun loadSavedCommandCenterConfig(
+        context: Context,
+        config: SavedGamingConfig,
+        activity: Activity? = null
+    ) {
+        commandCenterController.loadAndPlanSavedConfig(
+            context = context.applicationContext,
+            config = config,
+            knownGames = gameProfiles.value,
+            benchmarkSessions = benchmarkSessions.value,
+            benchmarkLabResults = benchmarkLabResults.value,
+            activity = activity
+        )
+    }
+
+    fun deleteSavedCommandCenterConfig(context: Context, configId: String) {
+        commandCenterController.deleteSavedConfig(context.applicationContext, configId)
+    }
+
+    fun clearCommandCenterHistory(context: Context) {
+        commandCenterController.clearHistory(context.applicationContext)
+    }
+
+    fun clearCommandCenterBanner() {
+        commandCenterController.clearStatusBanner()
+    }
+
     override fun onCleared() {
         super.onCleared()
+        commandCenterController.cancelActiveJobs()
+        benchmarkJob?.cancel()
+        benchmarkJob = null
+        speedTestJob?.cancel()
+        speedTestJob = null
+        labJob?.cancel()
+        labJob = null
+        refreshStatsJob?.cancel()
+        refreshStatsJob = null
+        refreshDeviceControlJob?.cancel()
+        refreshDeviceControlJob = null
         GamingOverlayService.unregisterSessionLifecycleListener(overlayLifecycleListener)
         GamingOverlayService.setViewModelTelemetryActive(false)
         stopSmartAimSensors()
+        releaseTransientUiCaches(includeDiagnosticCaches = true)
     }
 }
 

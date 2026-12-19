@@ -16,6 +16,11 @@ import android.util.DisplayMetrics
 import android.view.Display
 import android.view.WindowManager
 import java.io.File
+import kotlin.math.roundToInt
+
+private val DIAG_BATTERY_INTENT_FILTER = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+private fun diagRound1(value: Float): Float = if (value.isFinite()) (value * 10f).roundToInt() / 10f else 0f
+private fun diagRound2(value: Float): Float = if (value.isFinite()) (value * 100f).roundToInt() / 100f else 0f
 
 // ==========================================
 // 1. STORAGE ANALYZER MODELS
@@ -271,9 +276,9 @@ object DeviceDiagnosticsEngine {
                 "Storage. ZeroX Boost never deletes personal files or game content automatically."
 
         return StorageDiagnosticData(
-            totalInternalGb = String.format(java.util.Locale.US, "%.1f", totalGb).toFloat(),
-            availableInternalGb = String.format(java.util.Locale.US, "%.1f", availGb).toFloat(),
-            usedInternalGb = String.format(java.util.Locale.US, "%.1f", usedGb).toFloat(),
+            totalInternalGb = diagRound1(totalGb),
+            availableInternalGb = diagRound1(availGb),
+            usedInternalGb = diagRound1(usedGb),
             usagePercent = pct,
             appInternalCacheBytes = internalCacheBytes,
             appExternalCacheBytes = externalCacheBytes,
@@ -328,7 +333,7 @@ object DeviceDiagnosticsEngine {
                             modeId = mode.modeId,
                             widthPx = mode.physicalWidth,
                             heightPx = mode.physicalHeight,
-                            refreshRateHz = String.format(java.util.Locale.US, "%.1f", mode.refreshRate).toFloat()
+                            refreshRateHz = diagRound1(mode.refreshRate)
                         )
                     )
                 }
@@ -384,7 +389,7 @@ object DeviceDiagnosticsEngine {
             densityDpi = densityDpi,
             densityScale = densityScale,
             densityCategory = densityCategory,
-            currentRefreshRateHz = String.format(java.util.Locale.US, "%.0f", currentRefreshRate).toFloat(),
+            currentRefreshRateHz = if (currentRefreshRate.isFinite()) currentRefreshRate.roundToInt().toFloat() else 60f,
             supportedModes = supportedModes.distinctBy { "${it.widthPx}x${it.heightPx}@${it.refreshRateHz}" },
             isHdrSupported = isHdrSupported,
             hdrTypes = hdrTypes,
@@ -398,7 +403,7 @@ object DeviceDiagnosticsEngine {
      */
     fun analyzeBattery(context: Context): BatteryDiagnosticData {
         val batteryIntent = try {
-            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            context.registerReceiver(null, DIAG_BATTERY_INTENT_FILTER)
         } catch (_: Exception) { null }
 
         val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: 100
@@ -427,7 +432,7 @@ object DeviceDiagnosticsEngine {
         val tempC = if (tempInt > 0) tempInt / 10f else 0f
 
         val voltageMv = batteryIntent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1) ?: -1
-        val voltageV = if (voltageMv > 0) String.format(java.util.Locale.US, "%.2f", voltageMv / 1000f).toFloat() else null
+        val voltageV = if (voltageMv > 0) diagRound2(voltageMv / 1000f) else null
 
         val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
         var currentMa: Int? = null

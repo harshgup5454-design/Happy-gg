@@ -355,6 +355,91 @@ object QuickBoostEngine {
         )
     }
 
+    private data class QuickBoostRawSettings(
+        val dndFilter: Int,
+        val brightnessMode: Int,
+        val brightnessLevel: Int,
+        val autoRotate: Int
+    )
+
+    private fun analyzeConditionsWithRawSettings(
+        context: Context,
+        baseStats: DeviceStats,
+        netStats: NetworkStats
+    ): Pair<QuickBoostConditionAnalysis, QuickBoostRawSettings> {
+        ZeroXSmartIntelligenceEngine.recordBatterySample(context, baseStats)
+        val samples = ZeroXSmartIntelligenceEngine.getRecordedBatterySamples(context)
+        val report = ZeroXSmartIntelligenceEngine.evaluateCondition(
+            stats = baseStats,
+            netStats = netStats,
+            batterySamples = samples
+        )
+
+        val canDnd = hasDndAccess(context)
+        val canWrite = hasWriteSettingsAccess(context)
+
+        val currentFilter = readCurrentDndFilter(context)
+        val dndAlreadyActive = currentFilter != NotificationManager.INTERRUPTION_FILTER_ALL &&
+            currentFilter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN
+
+        val (brightnessMode, brightnessLevel) = readCurrentBrightness(context)
+        val brightnessAlreadyOptimal = brightnessMode == Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL &&
+            brightnessLevel <= TARGET_BRIGHTNESS_LEVEL
+
+        val autoRotate = readCurrentAutoRotate(context)
+        val autoRotateAlreadyLocked = autoRotate == 0
+
+        val recommended = mutableSetOf<String>()
+        if (canDnd && !dndAlreadyActive) {
+            recommended.add("dnd")
+        }
+        if (canWrite && !brightnessAlreadyOptimal &&
+            (baseStats.batteryTemperatureC >= 38.0f ||
+                baseStats.isPowerSaveMode ||
+                baseStats.batteryLevelPercent <= 40 ||
+                brightnessMode == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC ||
+                brightnessLevel > 140 ||
+                report.thermalAssessment.severity >= ProtectionSeverity.ADVISORY)
+        ) {
+            recommended.add("brightness")
+        }
+        if (canWrite && !autoRotateAlreadyLocked) {
+            recommended.add("auto_rotate")
+        }
+
+        val advisories = buildQuickBoostAdvisories(
+            stats = baseStats,
+            netStats = netStats,
+            report = report,
+            brightnessMode = brightnessMode,
+            brightnessLevel = brightnessLevel
+        )
+
+        val noUsefulActionReason = when {
+            !canDnd && !canWrite ->
+                "No supported Quick Boost actions are authorized. Grant Do Not Disturb or Modify system settings access in Android Settings."
+            recommended.isEmpty() && (!canDnd || dndAlreadyActive) && (!canWrite || (brightnessAlreadyOptimal && autoRotateAlreadyLocked)) ->
+                "No useful optimization change needed — authorized settings are already in their target gaming state."
+            else -> null
+        }
+
+        val analysis = QuickBoostConditionAnalysis(
+            healthReport = report,
+            advisories = advisories,
+            recommendedActionIds = recommended,
+            dndAlreadyActive = dndAlreadyActive,
+            brightnessAlreadyOptimal = brightnessAlreadyOptimal,
+            autoRotateAlreadyLocked = autoRotateAlreadyLocked,
+            noUsefulActionReason = noUsefulActionReason
+        )
+        return analysis to QuickBoostRawSettings(
+            dndFilter = currentFilter,
+            brightnessMode = brightnessMode,
+            brightnessLevel = brightnessLevel,
+            autoRotate = autoRotate
+        )
+    }
+
     suspend fun refreshStateFromSystemAsync(context: Context): QuickBoostUiState =
         withContext(ioDispatcher) {
             SystemSettingsLock.mutex.withLock {
@@ -660,7 +745,7 @@ object QuickBoostEngine {
             jitterMs = jitterMs,
             packetLossPercent = packetLossPercent
         )
-        val analysis = analyzeConditions(context, resolvedStats, resolvedNet)
+        val (analysis, rawSettings) = analyzeConditionsWithRawSettings(context, resolvedStats, resolvedNet)
         val snapshot = evaluateThermalSnapshot(
             batteryTempC = resolvedStats.batteryTemperatureC,
             batteryLevelPercent = resolvedStats.batteryLevelPercent,
@@ -749,7 +834,7 @@ object QuickBoostEngine {
                 isSupported = true
             )
             else -> {
-                val currentFilter = readCurrentDndFilter(context)
+                val currentFilter = rawSettings.dndFilter
                 if (currentFilter != NotificationManager.INTERRUPTION_FILTER_ALL &&
                     currentFilter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN
                 ) {
@@ -815,7 +900,8 @@ object QuickBoostEngine {
                 isSupported = true
             )
             else -> {
-                val (origMode, origLevel) = readCurrentBrightness(context)
+                val origMode = rawSettings.brightnessMode
+                val origLevel = rawSettings.brightnessLevel
                 if (origMode == Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL &&
                     origLevel <= TARGET_BRIGHTNESS_LEVEL
                 ) {
@@ -891,7 +977,7 @@ object QuickBoostEngine {
                 isSupported = true
             )
             else -> {
-                val origRotate = readCurrentAutoRotate(context)
+                val origRotate = rawSettings.autoRotate
                 if (origRotate == 0) {
                     QuickBoostActionItem(
                         id = "auto_rotate",

@@ -47,7 +47,11 @@ import com.example.ui.theme.*
 fun SettingsScreen(
     overlayConfig: OverlayConfig = OverlayConfig(),
     adManager: AdManager = GoogleAdMobManager,
+    lowEndModeState: LowEndModeState = LowEndModeManager.state.collectAsState().value,
+    selfBenchmarkReport: SelfOverheadBenchmarkReport? = null,
     onUpdateOverlayConfig: ((OverlayConfig) -> OverlayConfig) -> Unit = {},
+    onSelectLowEndPreference: (LowEndModePreference) -> Unit = {},
+    onRunSelfBenchmark: () -> Unit = {},
     onNavigateToPremium: () -> Unit = {},
     onOpenPermissionCenter: () -> Unit = {},
     onOpenAbout: () -> Unit = {},
@@ -117,7 +121,7 @@ fun SettingsScreen(
                     title = "Settings",
                     subtitle = "HUD overlay, permissions & app preferences",
                     icon = Icons.Default.Settings,
-                    iconTint = ZeroXAccentBright,
+                    iconTint = ZeroXSkyBlue,
                     trailingContent = {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -129,12 +133,12 @@ fun SettingsScreen(
                                     .size(48.dp)
                                     .testTag("settings_profile_button"),
                                 shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, ZeroXAccentBright.copy(alpha = 0.50f))
+                                border = BorderStroke(1.dp, ZeroXSkyBlue.copy(alpha = 0.50f))
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Person,
                                     contentDescription = "Player Profile",
-                                    tint = MetallicSilver,
+                                    tint = ZeroXSkyBlue,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -158,6 +162,15 @@ fun SettingsScreen(
                             }
                         }
                     }
+                )
+            }
+
+            item {
+                ZeroXMascotGuidanceCard(
+                    screenKey = ZeroXGuidanceTips.KEY_SETTINGS,
+                    title = "Customize ZeroX",
+                    message = "Manage permissions, overlay appearance, Low-End Mode, and safe session preferences anytime.",
+                    accentColor = ZeroXSkyBlue
                 )
             }
 
@@ -777,6 +790,192 @@ fun SettingsScreen(
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
+                        }
+                    }
+                }
+            }
+
+            item { SectionLabel("Low-End Mode & Self-Overhead", accentColor = ZeroXAccentBright) }
+
+            item {
+                GameBoostSurfaceCard(
+                    modifier = Modifier.testTag("settings_low_end_mode_card"),
+                    hudCornerAccent = if (lowEndModeState.isActive) NeonGreen else null
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Low-End Device Mode (2–4 GB RAM)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = TextPrimary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = lowEndModeState.tierReason,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        StatusPillBadge(
+                            text = if (lowEndModeState.isActive) "ACTIVE" else "STANDARD",
+                            color = if (lowEndModeState.isActive) NeonGreen else MetallicSilver,
+                            showDot = lowEndModeState.isActive
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            LowEndModePreference.AUTO to "Auto",
+                            LowEndModePreference.FORCE_ON to "Force On",
+                            LowEndModePreference.FORCE_OFF to "Force Off"
+                        ).forEach { (pref, label) ->
+                            val selected = lowEndModeState.preference == pref
+                            OutlinedButton(
+                                onClick = { onSelectLowEndPreference(pref) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_low_end_pref_${pref.name}"),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) ZeroXAccentBright else SurfaceTitaniumBorderBright
+                                ),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (selected) ZeroXAccent.copy(alpha = 0.22f) else Color.Transparent,
+                                    contentColor = if (selected) TextPrimary else TextSecondary
+                                ),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    if (lowEndModeState.suspendedOptionalFeatures.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                text = "Reduced optional visuals & cadence:",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ZeroXAccentSoft,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            lowEndModeState.suspendedOptionalFeatures.forEach { note ->
+                                Text("• $note", fontSize = 11.sp, color = TextSecondary)
+                            }
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = "Preserved core features:",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = NeonGreen,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        lowEndModeState.preservedCoreFeatures.forEach { itemText ->
+                            Text("• $itemText", fontSize = 11.sp, color = TextMuted)
+                        }
+                    }
+                }
+            }
+
+            item {
+                GameBoostSurfaceCard(
+                    modifier = Modifier.testTag("settings_self_benchmark_card")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "App Overhead Self-Benchmark",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = TextPrimary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Measures ZeroX Boost heap, CPU time & skip counters",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onRunSelfBenchmark,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_run_self_benchmark_button"),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, ZeroXAccentBright.copy(alpha = 0.65f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary)
+                    ) {
+                        Icon(Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Run Self-Benchmark", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+
+                    if (selfBenchmarkReport != null) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_self_benchmark_report"),
+                            shape = RoundedCornerShape(10.dp),
+                            color = GlassSteel,
+                            border = BorderStroke(1.dp, SurfaceTitaniumBorder)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Wall: ${"%.2f".format(selfBenchmarkReport.benchmarkDurationMs)} ms · Thread CPU: ${"%.2f".format(selfBenchmarkReport.threadCpuTimeDeltaMs)} ms [${selfBenchmarkReport.cpuAndWallProvenance.badgeLabel}]",
+                                    style = TelemetryMonoStyle.copy(fontSize = 10.5.sp),
+                                    color = NeonGreen
+                                )
+                                Text(
+                                    text = "Java Heap: ${selfBenchmarkReport.afterSnapshot.javaHeapUsedKb} KB (Δ ${selfBenchmarkReport.javaHeapDeltaKb} KB) · Native: ${selfBenchmarkReport.afterSnapshot.nativeHeapAllocatedKb} KB [${selfBenchmarkReport.heapProvenance.badgeLabel}]",
+                                    style = TelemetryMonoStyle.copy(fontSize = 10.5.sp),
+                                    color = TextPrimary
+                                )
+                                val pssText = selfBenchmarkReport.afterSnapshot.processTotalPssKb?.let { "$it KB" } ?: "Unavailable"
+                                Text(
+                                    text = "Process PSS: $pssText [${selfBenchmarkReport.afterSnapshot.pssProvenance.badgeLabel}] · Proc CPU Δ: ${selfBenchmarkReport.processCpuDeltaMs} ms",
+                                    style = TelemetryMonoStyle.copy(fontSize = 10.5.sp),
+                                    color = TextSecondary
+                                )
+                                val w = selfBenchmarkReport.workloadCounters
+                                Text(
+                                    text = "Avoided work: Coalesced ${w.refreshStatsCoalescedSkips} · Gyro skips ${w.gyroThrottledSkips} · Notify skips ${w.overlayNotificationSkips} · Thermal reuse ${w.overlayThermalReuseSkips} · Batched DB ${w.dbBatchedProfileTransactions} · Backdrop skips ${w.lowEndBackdropBitmapsSkipped} [Measured]",
+                                    fontSize = 10.sp,
+                                    color = MetallicSilverMuted
+                                )
+                                Text(
+                                    text = "[${selfBenchmarkReport.batteryImpactProvenance.badgeLabel}] ${selfBenchmarkReport.batteryImpactSummary}",
+                                    fontSize = 10.sp,
+                                    color = TextMuted
+                                )
+                            }
                         }
                     }
                 }

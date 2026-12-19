@@ -14,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -66,41 +67,45 @@ fun BenchmarkLabScreen(
     }
 
     GameBoostAppBackground {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .testTag("benchmark_lab_lazy_column"),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            if (shouldShowLabBanner) {
-                item {
-                    AdMobAdaptiveBannerSlot(
-                        visibilityContext = labVisibility,
-                        adManager = adManager,
-                        testTagName = "benchmark_lab_ad_banner_slot"
-                    )
-                }
-            }
+        Column(modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clipToBounds()
+                    .testTag("benchmark_lab_lazy_column"),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
 
             item {
                 GameBoostScreenHeader(
                     title = "Benchmark Lab",
+                    subtitle = "CPU, memory & thermal stress checks",
                     icon = Icons.Default.Speed,
-                    iconTint = ZeroXAccentBright,
+                    iconTint = ZeroXEmeraldBright,
                     onBackClick = onBackClick,
                     backButtonTestTag = "benchmark_lab_back_button"
+                )
+            }
+
+            item {
+                ZeroXMascotGuidanceCard(
+                    screenKey = ZeroXGuidanceTips.KEY_BENCHMARK,
+                    title = "Measure Before You Tweak",
+                    message = "Run a quick stress test while watching real thermal headroom so you know how your device handles long matches.",
+                    accentColor = ZeroXEmeraldBright
                 )
             }
 
             // Scientific Integrity Card
             item {
                 GameBoostHeroCard(
-                    accentStart = ZeroXAccentBright,
-                    accentEnd = MetallicSilver,
-                    backgroundResId = R.drawable.img_esports_pro_vip,
+                    accentStart = ZeroXEmeraldBright,
+                    accentEnd = ZeroXCyan,
+                    backgroundResId = ZeroXArtworkRegistry.BATTLE_CYAN,
                     rightAlignedArtwork = true,
-                    artworkAspectRatio = 16f / 9f,
+                    artworkAspectRatio = 1f,
                     contentPadding = PaddingValues(14.dp)
                 ) {
                     Row(
@@ -315,6 +320,14 @@ fun BenchmarkLabScreen(
             }
 
             item { Spacer(modifier = Modifier.height(12.dp)) }
+        }
+            if (shouldShowLabBanner) {
+                ZeroXAdBannerDock(
+                    visibilityContext = labVisibility,
+                    adManager = adManager,
+                    testTagName = "benchmark_lab_ad_banner_slot"
+                )
+            }
         }
     }
 }

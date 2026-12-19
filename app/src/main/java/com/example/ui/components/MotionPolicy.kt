@@ -13,6 +13,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.LowEndModeManager
+import com.example.data.LowEndModeState
 
 @Volatile
 private var thermalOrLowMemorySuppressionActive: Boolean = false
@@ -53,9 +56,22 @@ fun isReducedMotionOrBatterySaverActive(context: Context): Boolean {
 }
 
 @Composable
+fun rememberLowEndModeState(): LowEndModeState {
+    val state by LowEndModeManager.state.collectAsStateWithLifecycle()
+    return state
+}
+
+@Composable
+fun rememberSuppressHeavyGraphics(): Boolean {
+    val lowEndState = rememberLowEndModeState()
+    return lowEndState.suppressHeavyBackdropBitmaps
+}
+
+@Composable
 fun rememberReducedMotionEnabled(): Boolean {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val lowEndState = rememberLowEndModeState()
     var reducedMotion by remember(context) {
         mutableStateOf(isReducedMotionOrBatterySaverActive(context))
     }
@@ -70,7 +86,7 @@ fun rememberReducedMotionEnabled(): Boolean {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    return reducedMotion
+    return reducedMotion || lowEndState.reduceAnimations
 }
 
 @Composable

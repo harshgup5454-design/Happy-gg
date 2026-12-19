@@ -49,6 +49,8 @@ import com.example.ui.components.SectionLabel
 import com.example.ui.components.StatusPillBadge
 import com.example.ui.components.TacticalProgressBar
 import com.example.ui.components.TelemetryArcGauge
+import com.example.ui.components.ZeroXButtonTone
+import com.example.ui.components.ZeroXShadedButton
 import com.example.ui.components.rememberReducedMotionEnabled
 import com.example.ui.theme.*
 
@@ -112,26 +114,17 @@ fun PerformanceProfileSelectorCards(
                 animationSpec = spring(stiffness = 600f),
                 label = "profile_card_scale"
             )
-            val containerBg by animateColorAsState(
-                targetValue = if (isSelected) item.accent.copy(alpha = 0.16f) else GlassSteel.copy(alpha = 0.94f),
-                animationSpec = if (reducedMotion) tween(0) else tween(180),
-                label = "profile_bg"
-            )
-            val borderColor by animateColorAsState(
-                targetValue = if (isSelected) item.accent.copy(alpha = 0.88f) else SurfaceTitaniumBorder.copy(alpha = 0.85f),
-                animationSpec = if (reducedMotion) tween(0) else tween(180),
-                label = "profile_border"
-            )
 
             Surface(
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 54.dp)
+                    .heightIn(min = 56.dp)
                     .graphicsLayer {
                         scaleX = scale
                         scaleY = scale
                     }
-                    .clip(RoundedCornerShape(13.dp))
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (isSelected) Color(0xFF0A0F1A) else Color(0xFF080C15))
                     .clickable(
                         interactionSource = interactionSource,
                         indication = ripple(color = item.accent),
@@ -139,19 +132,36 @@ fun PerformanceProfileSelectorCards(
                     )
                     .semantics(mergeDescendants = true) {}
                     .testTag("dashboard_profile_${item.type.name.lowercase()}"),
-                shape = RoundedCornerShape(13.dp),
-                color = containerBg,
-                border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor)
+                shape = RoundedCornerShape(14.dp),
+                color = Color.Transparent,
+                border = BorderStroke(if (isSelected) 1.dp else 0.8.dp, if (isSelected) item.accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.08f))
             ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            if (isSelected) {
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        item.accent.copy(alpha = 0.24f),
+                                        Color(0xFF141B2B)
+                                    )
+                                )
+                            } else {
+                                Brush.verticalGradient(
+                                    colors = listOf(Color(0xFF161D2D), Color(0xFF0E1320))
+                                )
+                            }
+                        )
+                ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(2.5.dp)
+                            .height(2.dp)
                             .background(
                                 if (isSelected) {
                                     Brush.horizontalGradient(
-                                        listOf(item.accent, item.accent.copy(alpha = 0.35f))
+                                        listOf(Color.Transparent, item.accent.copy(alpha = 0.85f), Color.Transparent)
                                     )
                                 } else {
                                     Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
@@ -622,41 +632,33 @@ fun DashboardQuickBoostCard(
                                 .testTag("dashboard_quick_boost_apply_button")
                         )
                         if (isActive) {
-                            OutlinedButton(
+                            ZeroXShadedButton(
+                                text = "Restore",
+                                icon = Icons.Default.Restore,
+                                tone = ZeroXButtonTone.STEEL_DARK,
+                                fullWidth = false,
+                                minHeight = 48.dp,
+                                bevelDepth = 3.dp,
+                                cornerRadius = 13.dp,
+                                horizontalPadding = 14.dp,
+                                fontSize = 12.5.sp,
                                 onClick = onRestoreQuickBoost,
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("dashboard_quick_boost_restore_button"),
-                                shape = RoundedCornerShape(13.dp),
-                                border = BorderStroke(1.dp, MetallicSilverBorder),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MetallicSilver)
-                            ) {
-                                Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Restore", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                            }
+                                modifier = Modifier.testTag("dashboard_quick_boost_restore_button")
+                            )
                         }
                     }
                 } else {
-                    OutlinedButton(
+                    ZeroXShadedButton(
+                        text = "Grant Boost Access",
+                        icon = Icons.Default.Security,
+                        tone = ZeroXButtonTone.CYAN_PULSE,
+                        minHeight = 48.dp,
+                        bevelDepth = 3.dp,
+                        cornerRadius = 13.dp,
+                        fontSize = 13.sp,
                         onClick = onOpenPermissions,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("dashboard_quick_boost_grant_button"),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, ZeroXAccentBright.copy(alpha = 0.65f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MetallicSilver)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Security,
-                            contentDescription = null,
-                            tint = ZeroXAccentBright,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Grant Boost Access", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                    }
+                        modifier = Modifier.testTag("dashboard_quick_boost_grant_button")
+                    )
                 }
             }
         }
@@ -1471,6 +1473,7 @@ fun DashboardInstalledGamesRow(
 fun DashboardCpuHardwareTelemetryCard(
     stats: DeviceStats,
     cpuTelemetry: CpuTelemetrySnapshot,
+    onOpenDeviceIq: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var showAllClusters by remember { mutableStateOf(false) }
@@ -1571,11 +1574,47 @@ fun DashboardCpuHardwareTelemetryCard(
                         )
                     }
                 }
-                StatusPillBadge(
-                    text = thermalBadgeText,
-                    color = thermalAccent,
-                    showDot = thermal.isThermalStatusSupported
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (onOpenDeviceIq != null) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = ZeroXAccent.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, ZeroXAccentBright.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClick = onOpenDeviceIq)
+                                .testTag("dashboard_open_device_iq_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Memory,
+                                    contentDescription = "Open Device IQ",
+                                    tint = ZeroXAccentBright,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "Device IQ",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextPrimary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                    StatusPillBadge(
+                        text = thermalBadgeText,
+                        color = thermalAccent,
+                        showDot = thermal.isThermalStatusSupported
+                    )
+                }
             }
 
             // 1. CPU FREQUENCY SECTION

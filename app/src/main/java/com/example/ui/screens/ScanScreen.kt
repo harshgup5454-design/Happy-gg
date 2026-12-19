@@ -26,6 +26,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -109,35 +110,30 @@ fun ScanScreen(
     }
 
     GameBoostAppBackground {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .testTag("scan_screen_lazy_column"),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            if (shouldShowScanBanner) {
-                item {
-                    AdMobAdaptiveBannerSlot(
-                        visibilityContext = scanVisibility,
-                        adManager = adManager,
-                        testTagName = "device_diagnostics_ad_banner_slot"
-                    )
-                }
-            }
+        Column(modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clipToBounds()
+                    .testTag("scan_screen_lazy_column"),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
 
             item {
                 GameBoostScreenHeader(
                     title = "Diagnostics",
+                    subtitle = "Hardware, memory & storage checks",
                     icon = Icons.Default.Security,
-                    iconTint = ZeroXAccentBright,
+                    iconTint = ZeroXCyan,
                     onBackClick = onBackClick,
                     backButtonTestTag = "scan_back_button",
                     trailingContent = {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = SurfaceTitaniumElevated,
-                            border = BorderStroke(1.dp, SurfaceTitaniumBorder),
+                            border = BorderStroke(1.dp, ZeroXCyan.copy(alpha = 0.45f)),
                             modifier = Modifier
                                 .size(48.dp)
                                 .clip(RoundedCornerShape(12.dp))
@@ -146,10 +142,19 @@ fun ScanScreen(
                                 }
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = TextPrimary, modifier = Modifier.size(20.dp))
+                                Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = ZeroXCyan, modifier = Modifier.size(20.dp))
                             }
                         }
                     }
+                )
+            }
+
+            item {
+                ZeroXMascotGuidanceCard(
+                    screenKey = ZeroXGuidanceTips.KEY_SCAN,
+                    title = "Quick Health Scan",
+                    message = "Check background pressure, free storage, and sensor readiness before launching heavy games.",
+                    accentColor = ZeroXCyan
                 )
             }
 
@@ -912,6 +917,14 @@ fun ScanScreen(
             }
 
             item { Spacer(modifier = Modifier.height(12.dp)) }
+        }
+            if (shouldShowScanBanner) {
+                ZeroXAdBannerDock(
+                    visibilityContext = scanVisibility,
+                    adManager = adManager,
+                    testTagName = "device_diagnostics_ad_banner_slot"
+                )
+            }
         }
     }
 }

@@ -11,6 +11,7 @@ import android.widget.Button as AndroidButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,10 +20,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -33,12 +38,14 @@ import com.example.ads.*
 import com.example.ui.theme.*
 import com.google.android.gms.ads.AdListener
 import com.google.android.gms.ads.AdLoader
+import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.AdSize
 import com.google.android.gms.ads.AdView
 import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.nativead.AdChoicesView
 import com.google.android.gms.ads.nativead.NativeAd
 import com.google.android.gms.ads.nativead.NativeAdView
+import kotlinx.coroutines.delay
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal fun <T> resolveLoadedNativeAdForState(
@@ -111,11 +118,19 @@ fun AdMobAdaptiveBannerSlot(
     var localLoadStatus by remember(adUnitId, visibilityContext.location) {
         mutableStateOf(AdLoadStatus.LOADING)
     }
-    var localError by remember(adUnitId, visibilityContext.location) {
-        mutableStateOf<String?>(null)
+    var lastErrorCode by remember(adUnitId, visibilityContext.location) {
+        mutableStateOf<Int?>(null)
     }
-    var reloadKey by remember { mutableIntStateOf(0) }
-    var activeAdView by remember(adUnitId, reloadKey) { mutableStateOf<AdView?>(null) }
+    var consecutiveFailures by remember(adUnitId, visibilityContext.location) {
+        mutableIntStateOf(0)
+    }
+    var hasIssuedInitialLoad by remember(adUnitId, visibilityContext.location) {
+        mutableStateOf(false)
+    }
+    var activeAdView by remember(adUnitId) { mutableStateOf<AdView?>(null) }
+    var isLifecycleStarted by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
     val destroyedBannerViews = remember {
         java.util.Collections.synchronizedSet(
             java.util.Collections.newSetFromMap(java.util.IdentityHashMap<AdView, Boolean>())
@@ -130,7 +145,7 @@ fun AdMobAdaptiveBannerSlot(
         )
     }
 
-    DisposableEffect(adUnitId, reloadKey) {
+    DisposableEffect(adUnitId) {
         onDispose {
             destroyBannerOnce(activeAdView)
         }
@@ -139,13 +154,30 @@ fun AdMobAdaptiveBannerSlot(
     DisposableEffect(lifecycleOwner, activeAdView) {
         val adView = activeAdView
         val observer = LifecycleEventObserver { _, event ->
-            if (adView != null) {
-                when (event) {
-                    Lifecycle.Event.ON_RESUME -> try { adView.resume() } catch (_: Throwable) {}
-                    Lifecycle.Event.ON_PAUSE -> try { adView.pause() } catch (_: Throwable) {}
-                    Lifecycle.Event.ON_DESTROY -> destroyBannerOnce(adView)
-                    else -> {}
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    isLifecycleStarted = true
                 }
+                Lifecycle.Event.ON_RESUME -> {
+                    isLifecycleStarted = true
+                    if (adView != null && !destroyedBannerViews.contains(adView)) {
+                        try { adView.resume() } catch (_: Throwable) {}
+                    }
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    isLifecycleStarted = false
+                    if (adView != null && !destroyedBannerViews.contains(adView)) {
+                        try { adView.pause() } catch (_: Throwable) {}
+                    }
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    isLifecycleStarted = false
+                }
+                Lifecycle.Event.ON_DESTROY -> {
+                    isLifecycleStarted = false
+                    destroyBannerOnce(adView)
+                }
+                else -> {}
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -154,84 +186,157 @@ fun AdMobAdaptiveBannerSlot(
         }
     }
 
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 60.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .border(
-                1.dp,
-                when (localLoadStatus) {
-                    AdLoadStatus.LOADED -> NeonGreen.copy(alpha = 0.45f)
-                    AdLoadStatus.NO_FILL -> NeonOrange.copy(alpha = 0.45f)
-                    AdLoadStatus.FAILED -> NeonRed.copy(alpha = 0.45f)
-                    else -> SurfaceTitaniumBorder
-                },
-                RoundedCornerShape(14.dp)
+    LaunchedEffect(
+        localLoadStatus,
+        consecutiveFailures,
+        lastErrorCode,
+        isLifecycleStarted,
+        canShow,
+        adState.isNetworkAvailable,
+        activeAdView,
+        adUnitId
+    ) {
+        if (!canShow || !isLifecycleStarted || !adState.isNetworkAvailable) {
+            return@LaunchedEffect
+        }
+        val currentView = activeAdView ?: return@LaunchedEffect
+        if (destroyedBannerViews.contains(currentView)) {
+            return@LaunchedEffect
+        }
+
+        if (!hasIssuedInitialLoad && localLoadStatus == AdLoadStatus.IDLE) {
+            hasIssuedInitialLoad = true
+            localLoadStatus = AdLoadStatus.LOADING
+            adManager.recordBannerStatus(
+                location = visibilityContext.location,
+                status = AdLoadStatus.LOADING
             )
-            .testTag(testTagName),
-        color = SurfaceTitaniumElevated
+            adManager.loadBannerAd(currentView)
+            val postLoadState = adManager.adState.value
+            if (localLoadStatus == AdLoadStatus.LOADING &&
+                postLoadState.lastBannerLocation == visibilityContext.location &&
+                postLoadState.lastBannerStatus != AdLoadStatus.LOADING
+            ) {
+                localLoadStatus = postLoadState.lastBannerStatus
+            }
+            return@LaunchedEffect
+        }
+
+        val retryDelayMs = AdRetryPolicy.computeRetryDelayMs(
+            status = localLoadStatus,
+            consecutiveFailures = consecutiveFailures,
+            errorCode = lastErrorCode
+        ) ?: return@LaunchedEffect
+
+        delay(retryDelayMs)
+
+        val viewToReload = activeAdView
+        if (canShow &&
+            isLifecycleStarted &&
+            adManager.refreshNetworkStatus(context) &&
+            viewToReload != null &&
+            !destroyedBannerViews.contains(viewToReload)
+        ) {
+            localLoadStatus = AdLoadStatus.LOADING
+            adManager.recordBannerStatus(
+                location = visibilityContext.location,
+                status = AdLoadStatus.LOADING
+            )
+            adManager.loadBannerAd(viewToReload)
+            val postLoadState = adManager.adState.value
+            if (localLoadStatus == AdLoadStatus.LOADING &&
+                postLoadState.lastBannerLocation == visibilityContext.location &&
+                postLoadState.lastBannerStatus != AdLoadStatus.LOADING
+            ) {
+                localLoadStatus = postLoadState.lastBannerStatus
+            }
+        }
+    }
+
+    val isBannerVisible = localLoadStatus == AdLoadStatus.LOADED
+
+    Box(
+        modifier = (if (isBannerVisible) {
+            modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 64.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .clipToBounds()
+                .border(1.dp, SurfaceTitaniumBorderBright.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+                .background(Color(0xFF060A14))
+                .testTag(testTagName)
+        } else {
+            Modifier
+                .fillMaxWidth()
+                .clipToBounds()
+        }).layout { measurable, constraints ->
+            val measureConstraints = if (isBannerVisible) {
+                constraints
+            } else {
+                constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity)
+            }
+            val placeable = measurable.measure(measureConstraints)
+            if (isBannerVisible) {
+                layout(placeable.width, placeable.height) {
+                    placeable.placeRelative(0, 0)
+                }
+            } else {
+                layout(placeable.width, 0) {
+                    // Collapsed to 0px height when loading/no-fill/failed so layout stays clean.
+                }
+            }
+        }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 4.dp, vertical = 6.dp),
+                .clipToBounds()
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            if (isBannerVisible) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(4.dp),
-                        color = SurfaceTitaniumBorder
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = SurfaceTitaniumBorderBright.copy(alpha = 0.45f)
+                        ) {
+                            Text(
+                                text = "AD",
+                                color = TextSecondary,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.6.sp,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
                         Text(
-                            text = "AD",
+                            text = "Sponsored · Google AdMob",
                             color = TextMuted,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            fontSize = 9.5.sp
                         )
                     }
-                    Text(
-                        text = if (adState.isTestMode) "Google AdMob • Test Mode" else "Google AdMob",
-                        color = TextMuted,
-                        fontSize = 9.sp
-                    )
                 }
-
-                Text(
-                    text = when (localLoadStatus) {
-                        AdLoadStatus.LOADED -> "Loaded"
-                        AdLoadStatus.LOADING -> "Requesting..."
-                        AdLoadStatus.NO_FILL -> "No Fill"
-                        AdLoadStatus.FAILED -> "Load Error"
-                        else -> "Standby"
-                    },
-                    color = when (localLoadStatus) {
-                        AdLoadStatus.LOADED -> NeonGreen
-                        AdLoadStatus.NO_FILL -> NeonOrange
-                        AdLoadStatus.FAILED -> NeonRed
-                        else -> TextMuted
-                    },
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Medium
-                )
             }
 
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clipToBounds()
+            ) {
                 val measuredWidthDp = maxWidth.value.toInt().takeIf { it > 0 } ?: 360
                 val adaptiveWidthDp = adManager.computeAnchoredAdaptiveWidthDp(context, measuredWidthDp)
 
-                key(adUnitId, reloadKey) {
+                key(adUnitId) {
                     AndroidView(
                         factory = { ctx ->
                             try {
@@ -241,13 +346,18 @@ fun AdMobAdaptiveBannerSlot(
                                         ViewGroup.LayoutParams.MATCH_PARENT,
                                         ViewGroup.LayoutParams.WRAP_CONTENT
                                     )
+                                    clipToOutline = true
+                                    setBackgroundColor(AndroidColor.TRANSPARENT)
                                     minimumHeight = adaptiveSize.getHeightInPixels(ctx).coerceAtLeast(1)
                                     this.adUnitId = adUnitId
                                     setAdSize(adaptiveSize)
+                                    visibility = View.INVISIBLE
                                     adListener = object : AdListener() {
                                         override fun onAdLoaded() {
+                                            if (destroyedBannerViews.contains(this@apply)) return
                                             localLoadStatus = AdLoadStatus.LOADED
-                                            localError = null
+                                            lastErrorCode = null
+                                            consecutiveFailures = 0
                                             adManager.recordBannerStatus(
                                                 location = visibilityContext.location,
                                                 status = AdLoadStatus.LOADED
@@ -255,13 +365,18 @@ fun AdMobAdaptiveBannerSlot(
                                         }
 
                                         override fun onAdFailedToLoad(adError: LoadAdError) {
+                                            if (destroyedBannerViews.contains(this@apply)) return
                                             val (classifiedStatus, errStr) = classifyAdError(
                                                 adError.code,
                                                 adError.message,
                                                 adError.domain
                                             )
                                             localLoadStatus = classifiedStatus
-                                            localError = errStr
+                                            lastErrorCode = adError.code
+                                            consecutiveFailures += 1
+                                            if (adError.code == AdRequest.ERROR_CODE_NETWORK_ERROR) {
+                                                adManager.refreshNetworkStatus(context)
+                                            }
                                             adManager.recordBannerStatus(
                                                 location = visibilityContext.location,
                                                 status = classifiedStatus,
@@ -271,17 +386,30 @@ fun AdMobAdaptiveBannerSlot(
                                         }
                                     }
                                     activeAdView = this
-                                    localLoadStatus = AdLoadStatus.LOADING
-                                    adManager.recordBannerStatus(
-                                        location = visibilityContext.location,
-                                        status = AdLoadStatus.LOADING
-                                    )
-                                    adManager.loadBannerAd(this)
+                                    if (isLifecycleStarted && canShow) {
+                                        hasIssuedInitialLoad = true
+                                        localLoadStatus = AdLoadStatus.LOADING
+                                        adManager.recordBannerStatus(
+                                            location = visibilityContext.location,
+                                            status = AdLoadStatus.LOADING
+                                        )
+                                        adManager.loadBannerAd(this)
+                                        val postLoadState = adManager.adState.value
+                                        if (localLoadStatus == AdLoadStatus.LOADING &&
+                                            postLoadState.lastBannerLocation == visibilityContext.location &&
+                                            postLoadState.lastBannerStatus != AdLoadStatus.LOADING
+                                        ) {
+                                            localLoadStatus = postLoadState.lastBannerStatus
+                                        }
+                                    } else {
+                                        localLoadStatus = AdLoadStatus.IDLE
+                                    }
                                 }
                             } catch (t: Throwable) {
                                 val errStr = "Env note: ${t.message ?: "AdView unavailable"}"
                                 localLoadStatus = AdLoadStatus.FAILED
-                                localError = errStr
+                                lastErrorCode = null
+                                consecutiveFailures += 1
                                 adManager.recordBannerStatus(
                                     location = visibilityContext.location,
                                     status = AdLoadStatus.FAILED,
@@ -289,6 +417,9 @@ fun AdMobAdaptiveBannerSlot(
                                 )
                                 android.widget.FrameLayout(ctx)
                             }
+                        },
+                        update = { view ->
+                            view.visibility = if (isBannerVisible) View.VISIBLE else View.INVISIBLE
                         },
                         onRelease = { view ->
                             if (view is AdView) {
@@ -298,54 +429,8 @@ fun AdMobAdaptiveBannerSlot(
                         modifier = Modifier
                             .fillMaxWidth()
                             .wrapContentHeight()
+                            .clipToBounds()
                     )
-                }
-            }
-
-            if (localLoadStatus == AdLoadStatus.LOADING) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = ZeroXAccentBright
-                        )
-                        Text(
-                            text = if (adState.isTestMode) "Requesting AdMob test banner..." else "Requesting AdMob banner...",
-                            color = TextMuted,
-                            fontSize = 11.sp
-                        )
-                    }
-                }
-            } else if (localLoadStatus == AdLoadStatus.NO_FILL || localLoadStatus == AdLoadStatus.FAILED) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = localError ?: "Ad request failed",
-                        color = TextMuted,
-                        fontSize = 10.sp,
-                        maxLines = 2,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(
-                        onClick = { reloadKey++ },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                    ) {
-                        Text("Retry", fontSize = 10.sp, color = ZeroXAccentSoft)
-                    }
                 }
             }
         }
@@ -353,9 +438,43 @@ fun AdMobAdaptiveBannerSlot(
 }
 
 /**
+ * Dedicated opaque, clipped bottom advertisement dock placed OUTSIDE scrollable content
+ * so test and live AdMob banners can never overlap game artwork, titles, buttons, or bottom nav.
+ */
+@Composable
+fun ZeroXAdBannerDock(
+    visibilityContext: AdVisibilityContext,
+    adManager: AdManager = GoogleAdMobManager,
+    testTagName: String = "admob_banner_dock",
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = Color(0xFF050811),
+        modifier = modifier
+            .fillMaxWidth()
+            .clipToBounds()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            HorizontalDivider(
+                thickness = 1.dp,
+                color = SurfaceTitaniumBorder.copy(alpha = 0.72f)
+            )
+            AdMobAdaptiveBannerSlot(
+                visibilityContext = visibilityContext,
+                adManager = adManager,
+                testTagName = testTagName,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+        }
+    }
+}
+
+/**
  * Real Google AdMob Native Advanced Sponsored Content placement for the Reports screen.
- * Strictly renders only when a genuine NativeAd object is loaded from Google AdMob
- * (or inline status/retry when Test Mode diagnostics are active).
+ * Strictly renders only when a genuine NativeAd object is loaded from Google AdMob and stays
+ * completely hidden on No Fill or load failure with zero error text or retry buttons.
  */
 @Composable
 fun AdMobNativeSponsoredCard(
@@ -366,6 +485,7 @@ fun AdMobNativeSponsoredCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val isInspectionMode = LocalInspectionMode.current
     val adState by adManager.adState.collectAsState()
 
@@ -379,9 +499,13 @@ fun AdMobNativeSponsoredCard(
 
     var loadedNativeAd by remember(adUnitId) { mutableStateOf<NativeAd?>(null) }
     var nativeStatus by remember(adUnitId) { mutableStateOf(AdLoadStatus.IDLE) }
-    var nativeError by remember(adUnitId) { mutableStateOf<String?>(null) }
+    var lastErrorCode by remember(adUnitId) { mutableStateOf<Int?>(null) }
+    var consecutiveFailures by remember(adUnitId) { mutableIntStateOf(0) }
     var reloadTrigger by remember { mutableIntStateOf(0) }
     var inFlightKey by remember(adUnitId) { mutableStateOf<String?>(null) }
+    var isLifecycleStarted by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
 
     val isDisposed = remember(adUnitId) { AtomicBoolean(false) }
     DisposableEffect(adUnitId) {
@@ -394,12 +518,32 @@ fun AdMobNativeSponsoredCard(
         }
     }
 
-    LaunchedEffect(canShow, adUnitId, reloadTrigger) {
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START,
+                Lifecycle.Event.ON_RESUME -> isLifecycleStarted = true
+                Lifecycle.Event.ON_PAUSE,
+                Lifecycle.Event.ON_STOP,
+                Lifecycle.Event.ON_DESTROY -> isLifecycleStarted = false
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(canShow, isLifecycleStarted, adUnitId, reloadTrigger) {
         if (!canShow || isInspectionMode) {
             try {
                 loadedNativeAd?.destroy()
             } catch (_: Throwable) {}
             loadedNativeAd = null
+            return@LaunchedEffect
+        }
+        if (!isLifecycleStarted) {
             return@LaunchedEffect
         }
 
@@ -411,7 +555,6 @@ fun AdMobNativeSponsoredCard(
 
         try {
             nativeStatus = AdLoadStatus.LOADING
-            nativeError = null
             adManager.recordNativeStatus(AdLoadStatus.LOADING)
             val adLoader = AdLoader.Builder(context, adUnitId)
                 .forNativeAd { nativeAd ->
@@ -423,7 +566,8 @@ fun AdMobNativeSponsoredCard(
                     ) ?: return@forNativeAd
                     loadedNativeAd = accepted
                     nativeStatus = AdLoadStatus.LOADED
-                    nativeError = null
+                    lastErrorCode = null
+                    consecutiveFailures = 0
                     adManager.recordNativeStatus(AdLoadStatus.LOADED)
                 }
                 .withAdListener(object : AdListener() {
@@ -435,7 +579,11 @@ fun AdMobNativeSponsoredCard(
                             adError.domain
                         )
                         nativeStatus = classifiedStatus
-                        nativeError = msg
+                        lastErrorCode = adError.code
+                        consecutiveFailures += 1
+                        if (adError.code == AdRequest.ERROR_CODE_NETWORK_ERROR) {
+                            adManager.refreshNetworkStatus(context)
+                        }
                         adManager.recordNativeStatus(
                             status = classifiedStatus,
                             errorMessage = msg,
@@ -448,15 +596,38 @@ fun AdMobNativeSponsoredCard(
         } catch (t: Throwable) {
             val msg = "Env note: ${t.message ?: "Native AdLoader unavailable"}"
             nativeStatus = AdLoadStatus.FAILED
-            nativeError = msg
+            lastErrorCode = null
+            consecutiveFailures += 1
             adManager.recordNativeStatus(AdLoadStatus.FAILED, msg)
         }
     }
 
-    val activeNativeAd = loadedNativeAd
-    if (activeNativeAd == null && !adState.isTestMode) {
-        return
+    LaunchedEffect(
+        nativeStatus,
+        consecutiveFailures,
+        lastErrorCode,
+        isLifecycleStarted,
+        canShow,
+        adState.isNetworkAvailable,
+        adUnitId
+    ) {
+        if (!canShow || !isLifecycleStarted || !adState.isNetworkAvailable || isDisposed.get()) {
+            return@LaunchedEffect
+        }
+        val retryDelayMs = AdRetryPolicy.computeRetryDelayMs(
+            status = nativeStatus,
+            consecutiveFailures = consecutiveFailures,
+            errorCode = lastErrorCode
+        ) ?: return@LaunchedEffect
+
+        delay(retryDelayMs)
+
+        if (canShow && isLifecycleStarted && !isDisposed.get() && adManager.refreshNetworkStatus(context)) {
+            reloadTrigger += 1
+        }
     }
+
+    val activeNativeAd = loadedNativeAd ?: return
 
     Card(
         modifier = modifier
@@ -488,77 +659,18 @@ fun AdMobNativeSponsoredCard(
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
-                val modeLabel = if (adState.isTestMode) "AdMob Native (Test Mode)" else "Google AdMob Native"
                 Text(
-                    text = when {
-                        activeNativeAd != null -> "$modeLabel • Loaded"
-                        nativeStatus == AdLoadStatus.LOADING -> "$modeLabel • Requesting..."
-                        nativeStatus == AdLoadStatus.NO_FILL -> "$modeLabel • No Fill"
-                        nativeStatus == AdLoadStatus.FAILED -> "$modeLabel • Failed"
-                        else -> modeLabel
-                    },
-                    color = when {
-                        activeNativeAd != null -> NeonGreen
-                        nativeStatus == AdLoadStatus.NO_FILL -> NeonOrange
-                        nativeStatus == AdLoadStatus.FAILED -> NeonRed
-                        else -> TextMuted
-                    },
+                    text = "Google AdMob",
+                    color = TextMuted,
                     fontSize = 10.sp
                 )
             }
 
-            if (activeNativeAd != null) {
-                AndroidView(
-                    factory = { ctx -> buildNativeAdView(ctx) },
-                    update = { nativeAdView -> bindNativeAd(nativeAdView, activeNativeAd) },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            } else if (nativeStatus == AdLoadStatus.LOADING) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(60.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = ZeroXAccentBright
-                        )
-                        Text(
-                            text = "Loading sponsored gaming recommendation...",
-                            color = TextMuted,
-                            fontSize = 11.sp
-                        )
-                    }
-                }
-            } else if (nativeStatus == AdLoadStatus.NO_FILL || nativeStatus == AdLoadStatus.FAILED) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = nativeError ?: "Native ad unavailable (No fill)",
-                        color = TextMuted,
-                        fontSize = 10.5.sp,
-                        maxLines = 2,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(
-                        onClick = { reloadTrigger++ },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                    ) {
-                        Text("Retry", fontSize = 10.5.sp, color = ZeroXAccentSoft)
-                    }
-                }
-            }
+            AndroidView(
+                factory = { ctx -> buildNativeAdView(ctx) },
+                update = { nativeAdView -> bindNativeAd(nativeAdView, activeNativeAd) },
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }
