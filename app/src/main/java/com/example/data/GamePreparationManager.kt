@@ -358,7 +358,7 @@ object GamePreparationManager {
         }
         val isDndSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && nm != null
         val canDnd = try {
-            if (isDndSupported && nm != null) nm.isNotificationPolicyAccessGranted else false
+            if (isDndSupported) nm.isNotificationPolicyAccessGranted else false
         } catch (_: Exception) {
             false
         }
@@ -374,7 +374,7 @@ object GamePreparationManager {
             Settings.System.getInt(cr, Settings.System.SCREEN_OFF_TIMEOUT)
         } catch (_: Exception) { -1 }
         val curDndFilter = try {
-            if (isDndSupported && canDnd && nm != null) {
+            if (isDndSupported && canDnd) {
                 nm.currentInterruptionFilter
             } else {
                 NotificationManager.INTERRUPTION_FILTER_UNKNOWN

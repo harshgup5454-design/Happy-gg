@@ -76,6 +76,7 @@ class CommandCenterComprehensiveTest {
         PowerEfficiencyEngine.resetForTesting(app)
         LowEndModeManager.resetForTesting(app)
         CommandCenterHistoryStore.resetForTesting(app)
+        CommandVoiceAnnouncer.resetForTesting(app)
         GamePreparationManager.resetForTesting(app)
         QuickBoostEngine.resetForTesting(app)
         SessionLifecycleMarker.resetForTesting(app)
@@ -597,6 +598,7 @@ class CommandCenterComprehensiveTest {
     // 17. Compose UI tests on CommandCenterScreen, Dashboard & ToolsHub entry cards
     // -------------------------------------------------------------------------
     @Test
+    @Config(sdk = [36], qualifiers = "w411dp-h915dp-xxhdpi")
     fun `command center ui accepts commands shows preview executes verifies switches modes and clears history`() {
         setWriteSettingsAccess(true)
         setDndAccess(true)
@@ -636,6 +638,8 @@ class CommandCenterComprehensiveTest {
         composeTestRule.onNodeWithTag("command_center_input")
             .performTextReplacement("zerox.work_with_game_booster(\"Free Fire\")\nzerox.set_mode(\"balanced\")\nzerox.execute()")
         composeTestRule.onNodeWithText("PYTHON SYNTAX", ignoreCase = true).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("command_center_lazy_column")
+            .performScrollToNode(hasTestTag("command_center_analyze_button"))
         composeTestRule.onNodeWithTag("command_center_analyze_button").performClick()
 
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
@@ -644,6 +648,8 @@ class CommandCenterComprehensiveTest {
         composeTestRule.onNodeWithTag("command_center_plan_card").assertIsDisplayed()
 
         // 2. Approve & Execute -> Verification Report appears
+        composeTestRule.onNodeWithTag("command_center_lazy_column")
+            .performScrollToNode(hasTestTag("command_center_execute_button"))
         composeTestRule.onNodeWithTag("command_center_execute_button").performClick()
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             composeTestRule.onAllNodes(hasTestTag("command_center_report_card")).fetchSemanticsNodes().isNotEmpty()
@@ -706,5 +712,24 @@ class CommandCenterComprehensiveTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("tools_hub_command_center_card").assertIsDisplayed().performClick()
         assertTrue(toolsNavigated)
+    }
+
+    @Test
+    fun `voice announcer speaks running the command deduplicates and respects mute toggle`() {
+        val spoken = mutableListOf<String>()
+        CommandVoiceAnnouncer.testObserver = { spoken.add(it) }
+
+        assertTrue(CommandVoiceAnnouncer.isEnabled(app))
+        CommandVoiceAnnouncer.announceRunning(app)
+        CommandVoiceAnnouncer.announceRunning(app)
+        assertEquals(listOf("Running the command"), spoken)
+
+        CommandVoiceAnnouncer.announceCompleted(app, CommandExecutionState.COMPLETED)
+        assertEquals(listOf("Running the command", "Command completed"), spoken)
+
+        CommandVoiceAnnouncer.setEnabled(app, false)
+        assertFalse(CommandVoiceAnnouncer.isEnabled(app))
+        CommandVoiceAnnouncer.announceRunning(app)
+        assertEquals(2, spoken.size)
     }
 }

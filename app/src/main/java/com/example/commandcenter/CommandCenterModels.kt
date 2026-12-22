@@ -248,7 +248,9 @@ data class PowerEfficiencyEvaluation(
     val isAppBackgrounded: Boolean,
     val activePolicies: List<String>,
     val rationaleReasons: List<String>,
-    val policySwitchCount: Int
+    val policySwitchCount: Int,
+    val thermalGuardEnabled: Boolean = true,
+    val batteryGuardEnabled: Boolean = true
 )
 
 data class CommandExecutionPlan(
@@ -379,5 +381,7 @@ data class CommandCenterUiState(
     val savedConfigs: List<SavedGamingConfig> = emptyList(),
     val suggestions: List<CommandSuggestion> = emptyList(),
     val statusBanner: String? = null,
+    val runningPhaseText: String? = null,
+    val voiceFeedbackEnabled: Boolean = true,
     val isBusy: Boolean = false
 )

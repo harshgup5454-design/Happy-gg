@@ -759,7 +759,7 @@ object DeviceControlEngine {
             }
             val isDndSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && nm != null
             val canDnd = try {
-                if (isDndSupported && nm != null) nm.isNotificationPolicyAccessGranted else false
+                if (isDndSupported) nm.isNotificationPolicyAccessGranted else false
             } catch (_: Exception) {
                 false
             }
@@ -798,7 +798,7 @@ object DeviceControlEngine {
 
             // A. Do Not Disturb
             if (safe.enableDnd) {
-                if (!isDndSupported || nm == null) {
+                if (!isDndSupported) {
                     results.add(
                         GamePreparationSettingResult(
                             key = PreparationSettingKey.DO_NOT_DISTURB,

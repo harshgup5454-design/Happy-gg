@@ -2,6 +2,7 @@ package com.example.ads
 
 import android.app.Activity
 import android.content.Context
+import android.util.Log
 import com.example.BuildConfig
 import com.google.android.gms.ads.MobileAds
 import com.google.android.gms.ads.RequestConfiguration
@@ -21,6 +22,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 object ConsentManager {
 
+    private const val TAG = "ZeroXAds"
     private val isMobileAdsInitStarted = AtomicBoolean(false)
     private val isMobileAdsInitCompleted = AtomicBoolean(false)
     private val isConsentFlowInFlight = AtomicBoolean(false)
@@ -79,6 +81,11 @@ object ConsentManager {
                                 canRequest -> "Consent status verified via UMP (canRequestAds=true)"
                                 else -> "Consent not granted — network ads paused"
                             }
+                            if (loadAndShowError != null) {
+                                Log.w(TAG, "UMP consent form error (${loadAndShowError.errorCode}): ${loadAndShowError.message}")
+                            } else {
+                                Log.w(TAG, "UMP consent resolved: canRequestAds=$canRequest, privacyRequired=$privacyRequired")
+                            }
                             onConsentUpdated(canRequest, privacyRequired, msg, loadAndShowError?.message)
                             if (canRequest) {
                                 initializeMobileAdsInBackground(appContext, onSdkInitialized)
@@ -87,6 +94,7 @@ object ConsentManager {
                     } catch (t: Throwable) {
                         isConsentFlowInFlight.set(false)
                         val canRequest = safeCanRequestAds(consentInformation)
+                        Log.w(TAG, "UMP consent form exception: ${t.message}")
                         onConsentUpdated(
                             canRequest,
                             isPrivacyOptionsRequired(appContext),
@@ -103,6 +111,7 @@ object ConsentManager {
                     val canRequest = safeCanRequestAds(consentInformation)
                     val privacyRequired = isPrivacyOptionsRequired(appContext)
                     val msg = "Consent update failed (${requestConsentError.message}); canRequest=$canRequest"
+                    Log.w(TAG, "UMP consent info update failed (${requestConsentError.errorCode}): ${requestConsentError.message}; canRequest=$canRequest")
                     onConsentUpdated(
                         canRequest,
                         privacyRequired,
@@ -169,6 +178,7 @@ object ConsentManager {
                     lastTotalAdapters = totalCount
                     lastSdkStatusMessage = msg
                     isMobileAdsInitCompleted.set(true)
+                    Log.w(TAG, msg)
                     onSdkInitialized(true, readyCount, totalCount, msg)
                 }
             } catch (t: Throwable) {
@@ -176,6 +186,7 @@ object ConsentManager {
                 isMobileAdsInitCompleted.set(false)
                 val msg = "AdMob SDK init failed: ${t.message ?: "unavailable"}"
                 lastSdkStatusMessage = msg
+                Log.e(TAG, msg, t)
                 onSdkInitialized(false, 0, 0, msg)
             }
         }

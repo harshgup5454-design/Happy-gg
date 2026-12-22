@@ -86,9 +86,10 @@ object MasterCommandOrchestrator {
             benchmarkLabResults = benchmarkLabResults
         )
 
-        // 5. Network diagnostics (only run ping probe if requested & not battery-deferred)
+        // 5. Network diagnostics (skip blocking ping probe if offline unless a test override is installed)
         val baseNetStats = NetworkMonitor.getNetworkStats(appContext)
-        val netStats = if (parsed.requestedNetworkCheck && !powerEval.deferNetworkProbes) {
+        val canProbeNetwork = baseNetStats.isConnected || NetworkMonitor.pingStabilityOverrideForTesting != null
+        val netStats = if (parsed.requestedNetworkCheck && !powerEval.deferNetworkProbes && canProbeNetwork) {
             val burst = NetworkMonitor.measurePingStability()
             baseNetStats.copy(
                 pingMs = burst.avgPing,
@@ -604,17 +605,8 @@ object MasterCommandOrchestrator {
         activity: Activity? = null,
         onSuspendZeroXWorkload: () -> Unit = {},
         onStartTrackedSession: ((String, ProfileType, Boolean) -> Boolean)? = null
-    ): CommandExecutionReport = withContext(Dispatchers.IO) {
+    ): CommandExecutionReport {
         val appContext = context.applicationContext
-        val updatedActions = mutableListOf<ProposedCommandAction>()
-        var recommendedNavRoute: String? = null
-
-        val cr = appContext.contentResolver
-        val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-        val canWrite = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.System.canWrite(appContext)
-        val canDnd = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || (nm?.isNotificationPolicyAccessGranted == true)
-
-        // Build consolidated GamePreparationConfig for any reversible system settings in the plan
         val prepDndAction = plan.proposedActions.firstOrNull {
             it.kind == CommandActionKind.APPLY_DND_FILTER && it.supportLevel == ActionSupportLevel.SUPPORTED_AUTOMATIC
         }
@@ -631,27 +623,32 @@ object MasterCommandOrchestrator {
             it.kind == CommandActionKind.APPLY_AUTO_ROTATE_LOCK && it.supportLevel == ActionSupportLevel.SUPPORTED_AUTOMATIC
         }
 
+        // Keep GamePreparationManager.applyPreparation on the caller context so its
+        // Main.immediate callback never deadlocks against a caller using runBlocking on Main.
+        // DeviceControlEngine.applyCustomPreparationSettings internally hops to Dispatchers.IO.
         val shouldRunGamePrep = prepDndAction != null || prepTimeoutAction != null || prepBrightnessAction != null || prepBgAction != null
         var gamePrepResult: GamePreparationApplyResult? = null
         if (shouldRunGamePrep) {
-            val baseConfig = GamePreparationManager.loadConfig(appContext)
-            val plannedTimeoutMs = prepTimeoutAction?.intParam?.let { targetMs ->
-                GamePreparationConfig.ALLOWED_TIMEOUTS_MS.minByOrNull { kotlin.math.abs(it - targetMs) }
-                    ?: baseConfig.targetTimeoutMs
-            } ?: baseConfig.targetTimeoutMs
-            val targetConfig = baseConfig.copy(
-                enableDnd = prepDndAction != null && (prepDndAction.boolParam ?: true),
-                dndFilter = if (plan.effectiveMode == ZeroXOperatingMode.MAXIMUM_STABILITY) {
-                    NotificationManager.INTERRUPTION_FILTER_ALARMS
-                } else {
-                    NotificationManager.INTERRUPTION_FILTER_PRIORITY
-                },
-                adjustBrightness = prepBrightnessAction != null,
-                targetBrightnessLevel = prepBrightnessAction?.intParam ?: baseConfig.targetBrightnessLevel,
-                adjustScreenTimeout = prepTimeoutAction != null,
-                targetTimeoutMs = plannedTimeoutMs,
-                reduceZeroXBackgroundWorkload = prepBgAction != null
-            )
+            val targetConfig = withContext(Dispatchers.IO) {
+                val baseConfig = GamePreparationManager.loadConfig(appContext)
+                val plannedTimeoutMs = prepTimeoutAction?.intParam?.let { targetMs ->
+                    GamePreparationConfig.ALLOWED_TIMEOUTS_MS.minByOrNull { kotlin.math.abs(it - targetMs) }
+                        ?: baseConfig.targetTimeoutMs
+                } ?: baseConfig.targetTimeoutMs
+                baseConfig.copy(
+                    enableDnd = prepDndAction != null && (prepDndAction.boolParam ?: true),
+                    dndFilter = if (plan.effectiveMode == ZeroXOperatingMode.MAXIMUM_STABILITY) {
+                        NotificationManager.INTERRUPTION_FILTER_ALARMS
+                    } else {
+                        NotificationManager.INTERRUPTION_FILTER_PRIORITY
+                    },
+                    adjustBrightness = prepBrightnessAction != null,
+                    targetBrightnessLevel = prepBrightnessAction?.intParam ?: baseConfig.targetBrightnessLevel,
+                    adjustScreenTimeout = prepTimeoutAction != null,
+                    targetTimeoutMs = plannedTimeoutMs,
+                    reduceZeroXBackgroundWorkload = prepBgAction != null
+                )
+            }
             gamePrepResult = GamePreparationManager.applyPreparation(
                 context = appContext,
                 database = database,
@@ -659,6 +656,15 @@ object MasterCommandOrchestrator {
                 onSuspendZeroXWorkload = onSuspendZeroXWorkload
             )
         }
+
+        return withContext(Dispatchers.IO) {
+        val updatedActions = mutableListOf<ProposedCommandAction>()
+        var recommendedNavRoute: String? = null
+
+        val cr = appContext.contentResolver
+        val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        val canWrite = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.System.canWrite(appContext)
+        val canDnd = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || (nm?.isNotificationPolicyAccessGranted == true)
 
         var rotateAppliedOk = false
         if (prepRotateAction != null && canWrite) {
@@ -707,7 +713,11 @@ object MasterCommandOrchestrator {
                             gamePrepResult = gamePrepResult,
                             rotateAppliedOk = rotateAppliedOk,
                             onStartTrackedSession = onStartTrackedSession,
-                            onRouteSuggested = { route -> recommendedNavRoute = route }
+                            onRouteSuggested = { route ->
+                                if (recommendedNavRoute == null || route != "device_iq") {
+                                    recommendedNavRoute = route
+                                }
+                            }
                         )
                     )
                 }
@@ -792,6 +802,7 @@ object MasterCommandOrchestrator {
         )
 
         report
+        }
     }
 
     private suspend fun executeAndVerifySupportedAction(
@@ -869,6 +880,9 @@ object MasterCommandOrchestrator {
 
             CommandActionKind.EVALUATE_DEVICE_IQ -> {
                 val verified = plan.deviceIqReport != null
+                if (verified) {
+                    onRouteSuggested("device_iq")
+                }
                 action.copy(
                     verificationState = if (verified) ActionVerificationState.VERIFIED else ActionVerificationState.FAILED,
                     verificationDetail = if (verified) {
@@ -892,18 +906,27 @@ object MasterCommandOrchestrator {
             }
 
             CommandActionKind.RUN_NETWORK_CHECK -> {
-                val burst = if (!plan.powerEfficiency.deferNetworkProbes) {
-                    NetworkMonitor.measurePingStability()
-                } else null
-                val detail = if (burst != null) {
-                    "Verified live check: Avg ${burst.avgPing} ms, Jitter ${burst.jitter} ms (${burst.rating})."
+                val liveNet = NetworkMonitor.getNetworkStats(appContext)
+                if (!liveNet.isConnected && NetworkMonitor.pingStabilityOverrideForTesting == null) {
+                    action.copy(
+                        verificationState = ActionVerificationState.PARTIAL,
+                        verificationDetail = "Device appears offline (${liveNet.connectionType}); connect to Wi-Fi or mobile data to run live ping check."
+                    )
                 } else {
-                    "Verified cached connectivity (${plan.networkStats?.connectionType ?: "Unknown"}; active ping deferred by Efficiency/Battery policy)."
+                    val burst = if (!plan.powerEfficiency.deferNetworkProbes) {
+                        NetworkMonitor.measurePingStability()
+                    } else null
+                    val netLabel = if (liveNet.isConnected) liveNet.connectionType else "Test Network"
+                    val detail = if (burst != null) {
+                        "Verified live $netLabel: Avg ${burst.avgPing} ms, Jitter ${burst.jitter} ms, Loss ${burst.packetLossPercent}% (${burst.rating})."
+                    } else {
+                        "Verified connectivity ($netLabel; active ping deferred by Efficiency/Battery policy)."
+                    }
+                    action.copy(
+                        verificationState = ActionVerificationState.VERIFIED,
+                        verificationDetail = detail
+                    )
                 }
-                action.copy(
-                    verificationState = ActionVerificationState.VERIFIED,
-                    verificationDetail = detail
-                )
             }
 
             CommandActionKind.PAUSE_NONESSENTIAL_ZEROX_WORK -> {
@@ -1008,9 +1031,14 @@ object MasterCommandOrchestrator {
             }
 
             CommandActionKind.APPLY_SUSTAINED_PERFORMANCE -> {
-                val ok = withContext(Dispatchers.Main) {
+                val applied = if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
                     DeviceControlEngine.applySustainedPerformanceMode(activity, true)
-                } && DeviceControlEngine.isSustainedPerformanceModeActive()
+                } else {
+                    withContext(Dispatchers.Main.immediate) {
+                        DeviceControlEngine.applySustainedPerformanceMode(activity, true)
+                    }
+                }
+                val ok = applied && DeviceControlEngine.isSustainedPerformanceModeActive()
                 action.copy(
                     verificationState = if (ok) ActionVerificationState.VERIFIED else ActionVerificationState.FAILED,
                     verificationDetail = if (ok) {
@@ -1114,13 +1142,16 @@ object MasterCommandOrchestrator {
             }
 
             CommandActionKind.LOAD_GAMING_CONFIG -> {
-                val queryName = action.stringParam.orEmpty()
-                val match = CommandCenterHistoryStore.loadSavedConfigs(appContext)
-                    .firstOrNull { it.name.equals(queryName, ignoreCase = true) }
+                val queryName = action.stringParam.orEmpty().trim()
+                val allConfigs = CommandCenterHistoryStore.loadSavedConfigs(appContext)
+                val match = allConfigs.firstOrNull { it.name.equals(queryName, ignoreCase = true) }
+                    ?: allConfigs.firstOrNull {
+                        queryName.isNotBlank() && it.name.lowercase(Locale.US).contains(queryName.lowercase(Locale.US))
+                    }
                 if (match == null) {
                     action.copy(
                         verificationState = ActionVerificationState.FAILED,
-                        verificationDetail = "No saved configuration named '$queryName' found."
+                        verificationDetail = "No saved configuration matching '$queryName' found (${allConfigs.size} saved)."
                     )
                 } else {
                     val validation = CommandCenterHistoryStore.validateSavedConfig(
@@ -1131,10 +1162,37 @@ object MasterCommandOrchestrator {
                         canWriteSettings = canWrite,
                         canAccessDnd = canDnd
                     )
-                    PowerEfficiencyEngine.setOperatingMode(appContext, validation.adjustedMode)
+                    PowerEfficiencyEngine.setThermalGuardEnabled(
+                        appContext,
+                        match.enableThermalGuard,
+                        capabilityProfile = plan.deviceIqReport?.capabilityProfile,
+                        stats = plan.deviceStats,
+                        thermalSnapshot = plan.thermalSnapshot
+                    )
+                    PowerEfficiencyEngine.setBatteryGuardEnabled(
+                        appContext,
+                        match.enableBatteryGuard,
+                        capabilityProfile = plan.deviceIqReport?.capabilityProfile,
+                        stats = plan.deviceStats,
+                        thermalSnapshot = plan.thermalSnapshot
+                    )
+                    PowerEfficiencyEngine.setOperatingMode(
+                        appContext,
+                        validation.adjustedMode,
+                        capabilityProfile = plan.deviceIqReport?.capabilityProfile,
+                        stats = plan.deviceStats,
+                        thermalSnapshot = plan.thermalSnapshot
+                    )
+                    OverlayPreferences.update(appContext) { it.copy(noHudModeEnabled = match.preferNoHudMode) }
+                    val appliedParts = buildList {
+                        add("mode=${validation.adjustedMode.title}")
+                        add("thermal=${if (match.enableThermalGuard) "ON" else "OFF"}")
+                        add("battery=${if (match.enableBatteryGuard) "ON" else "OFF"}")
+                        add("hud=${if (match.preferNoHudMode) "No-HUD" else "Overlay"}")
+                    }
                     action.copy(
                         verificationState = ActionVerificationState.VERIFIED,
-                        verificationDetail = "Loaded & validated '${match.name}' (effective mode: ${validation.adjustedMode.title}${if (validation.warnings.isNotEmpty()) "; ${validation.warnings.first()}" else ""})."
+                        verificationDetail = "Loaded '${match.name}' (${appliedParts.joinToString(", ")})${if (validation.warnings.isNotEmpty()) "; ${validation.warnings.first()}" else ""}."
                     )
                 }
             }

@@ -2535,9 +2535,14 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
         commandCenterController.clearStatusBanner()
     }
 
+    fun setCommandCenterVoiceFeedback(context: Context, enabled: Boolean) {
+        commandCenterController.setVoiceFeedbackEnabled(context.applicationContext, enabled)
+    }
+
     override fun onCleared() {
         super.onCleared()
         commandCenterController.cancelActiveJobs()
+        com.example.commandcenter.CommandVoiceAnnouncer.shutdown()
         benchmarkJob?.cancel()
         benchmarkJob = null
         speedTestJob?.cancel()

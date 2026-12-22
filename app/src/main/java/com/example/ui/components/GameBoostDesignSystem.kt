@@ -1062,6 +1062,14 @@ fun ZeroXShadedButton(
                     )
                 }
             }
+            .clip(shape)
+            .clickable(
+                enabled = enabled,
+                role = androidx.compose.ui.semantics.Role.Button,
+                interactionSource = interactionSource,
+                indication = ripple(color = Color.White.copy(alpha = 0.28f)),
+                onClick = onClick
+            )
     ) {
         // Bottom 3D bevel base lip
         Box(
@@ -1126,12 +1134,6 @@ fun ZeroXShadedButton(
                         )
                     }
                 }
-                .clickable(
-                    enabled = enabled,
-                    interactionSource = interactionSource,
-                    indication = ripple(color = Color.White.copy(alpha = 0.28f)),
-                    onClick = onClick
-                )
                 .padding(horizontal = horizontalPadding, vertical = 10.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -1192,7 +1194,14 @@ fun ZeroXShadedIconButton(
     Box(
         modifier = modifier
             .size(size)
+            .clip(shape)
             .semantics { this.contentDescription = contentDescription }
+            .clickable(
+                role = androidx.compose.ui.semantics.Role.Button,
+                interactionSource = interactionSource,
+                indication = ripple(color = if (isActive) activeAccent else Color.White.copy(alpha = 0.22f)),
+                onClick = onClick
+            )
     ) {
         // Bottom bevel lip
         Box(
@@ -1237,12 +1246,7 @@ fun ZeroXShadedIconButton(
                         strokeWidth = 1.dp.toPx(),
                         cap = StrokeCap.Round
                     )
-                }
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = ripple(color = if (isActive) activeAccent else Color.White.copy(alpha = 0.22f)),
-                    onClick = onClick
-                ),
+                },
             contentAlignment = Alignment.Center
         ) {
             Icon(

@@ -602,20 +602,21 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        OutlinedButton(
+                        ZeroXShadedButton(
+                            text = "Privacy Policy",
                             onClick = { showPrivacyPolicyDialog = true },
+                            tone = ZeroXButtonTone.STEEL_DARK,
+                            fontSize = 12.sp,
+                            cornerRadius = 11.dp,
+                            bevelDepth = 2.5.dp,
+                            horizontalPadding = 10.dp,
                             modifier = Modifier
                                 .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("settings_privacy_policy_button"),
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, SurfaceTitaniumBorderBright),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary)
-                        ) {
-                            Text("Privacy Policy", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        }
+                                .testTag("settings_privacy_policy_button")
+                        )
 
-                        OutlinedButton(
+                        ZeroXShadedButton(
+                            text = "Ad Consent",
                             onClick = {
                                 val act = context.findActivity()
                                 if (act != null && adState.isPrivacyOptionsRequired) {
@@ -630,16 +631,15 @@ fun SettingsScreen(
                                     }
                                 }
                             },
+                            tone = ZeroXButtonTone.STEEL_DARK,
+                            fontSize = 12.sp,
+                            cornerRadius = 11.dp,
+                            bevelDepth = 2.5.dp,
+                            horizontalPadding = 10.dp,
                             modifier = Modifier
                                 .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("settings_ad_privacy_options_button"),
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, SurfaceTitaniumBorderBright),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary)
-                        ) {
-                            Text("Ad Consent", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        }
+                                .testTag("settings_ad_privacy_options_button")
+                        )
                     }
 
                     if (!privacyActionFeedback.isNullOrBlank()) {
@@ -727,13 +727,54 @@ fun SettingsScreen(
                         ) {
                             Text("Counters:", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                             Text(
-                                text = "Req ${adState.totalRequestsCount} · Ok ${adState.totalLoadedCount} · Err ${adState.failedCount}",
-                                style = TelemetryMonoStyle.copy(fontSize = 10.5.sp),
+                                text = "Req ${adState.totalRequestsCount} · Ok ${adState.totalLoadedCount} · NoFill ${adState.noFillCount} · Err ${adState.failedCount}",
+                                style = TelemetryMonoStyle.copy(fontSize = 10.sp),
                                 color = TextPrimary
                             )
                         }
 
-                        Button(
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Slots:", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                            Text(
+                                text = "Home: ${adState.homeBannerStatus.name} · Reports: ${adState.reportsBannerStatus.name} · Native: ${adState.nativeSponsoredStatus.name}",
+                                style = TelemetryMonoStyle.copy(fontSize = 9.5.sp),
+                                color = MetallicSilver
+                            )
+                        }
+
+                        if (!adState.lastAdError.isNullOrBlank() || adState.lastErrorCode != null) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = NeonRed.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, NeonRed.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = buildString {
+                                        append("Last Error")
+                                        adState.lastErrorCode?.let { append(" [$it]") }
+                                        append(": ")
+                                        append(adState.lastAdError ?: "Unknown load error")
+                                    },
+                                    color = ErrorRedBright,
+                                    fontSize = 10.sp,
+                                    lineHeight = 14.sp,
+                                    modifier = Modifier.padding(8.dp)
+                                )
+                            }
+                        }
+
+                        ZeroXShadedButton(
+                            text = "Retry SDK",
+                            icon = Icons.Default.Refresh,
+                            tone = ZeroXButtonTone.CRIMSON_EMBER,
+                            fontSize = 12.5.sp,
+                            cornerRadius = 11.dp,
+                            bevelDepth = 3.dp,
                             onClick = {
                                 val act = context.findActivity()
                                 if (act != null) {
@@ -745,20 +786,8 @@ fun SettingsScreen(
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("settings_retry_admob_button"),
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = ZeroXAccent)
-                        ) {
-                            Icon(Icons.Default.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Retry SDK",
-                                color = Color.White,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 12.sp
-                            )
-                        }
+                                .testTag("settings_retry_admob_button")
+                        )
 
                         Column(
                             modifier = Modifier
@@ -772,25 +801,20 @@ fun SettingsScreen(
                             Text(text = "Native: ${AdMobConfig.currentNativeAdUnitId}", color = TextSecondary, fontSize = 10.sp)
                         }
 
-                        OutlinedButton(
+                        ZeroXShadedButton(
+                            text = if (adState.isTestMode) "Use Production IDs" else "Use Test IDs",
+                            tone = ZeroXButtonTone.CYAN_PULSE,
+                            fontSize = 12.sp,
+                            cornerRadius = 11.dp,
+                            bevelDepth = 2.5.dp,
                             onClick = {
                                 val isTest = adManager.toggleAdMobTestMode()
                                 privacyActionFeedback = if (isTest) "Test ads enabled" else "Production ads enabled"
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("settings_toggle_test_mode_button"),
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, SurfaceTitaniumBorderBright),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary)
-                        ) {
-                            Text(
-                                text = if (adState.isTestMode) "Use Production IDs" else "Use Test IDs",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
+                                .testTag("settings_toggle_test_mode_button")
+                        )
                     }
                 }
             }

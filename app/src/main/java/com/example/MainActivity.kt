@@ -1466,6 +1466,9 @@ class MainActivity : ComponentActivity() {
                                             onDeleteConfig = { cfgId -> viewModel.deleteSavedCommandCenterConfig(applicationContext, cfgId) },
                                             onClearHistory = { viewModel.clearCommandCenterHistory(applicationContext) },
                                             onDismissBanner = { viewModel.clearCommandCenterBanner() },
+                                            onToggleVoiceFeedback = { enabled ->
+                                                viewModel.setCommandCenterVoiceFeedback(applicationContext, enabled)
+                                            },
                                             onOpenPermissionSettings = { permType ->
                                                 if (!PermissionManager.openPermissionSettings(this@MainActivity, permType)) {
                                                     navController.navigate(Screen.PermissionCenter.route) {

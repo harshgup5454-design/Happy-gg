@@ -24,6 +24,9 @@ import com.example.data.AppPermissionType
 import com.example.ui.components.GameBoostSurfaceCard
 import com.example.ui.components.PrimaryGradientButton
 import com.example.ui.components.StatusPillBadge
+import com.example.ui.components.ZeroXButtonTone
+import com.example.ui.components.ZeroXShadedButton
+import com.example.ui.components.ZeroXShadedIconButton
 import com.example.ui.theme.*
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -88,38 +91,46 @@ fun PowerEfficiencyModeCard(
                 ) {
                     rowModes.forEach { mode ->
                         val isSelected = selected == mode
-                        Surface(
+                        Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .heightIn(min = 52.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable { onSelectMode(mode) }
-                                .testTag("mode_chip_${mode.name.lowercase(Locale.US)}"),
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (isSelected) ZeroXAccent.copy(alpha = 0.18f) else GlassSteel,
-                            border = BorderStroke(
-                                1.dp,
-                                if (isSelected) ZeroXAccentBright else SurfaceTitaniumBorder
-                            )
+                                .background(if (isSelected) ZeroXLaunchBevel else ZeroXKeycapBevel)
+                                .padding(bottom = 2.5.dp)
                         ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 52.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { onSelectMode(mode) }
+                                    .testTag("mode_chip_${mode.name.lowercase(Locale.US)}"),
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isSelected) ZeroXAccent.copy(alpha = 0.24f) else ZeroXKeycapMid,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) ZeroXAccentBright else SurfaceTitaniumBorderBright.copy(alpha = 0.7f)
+                                )
                             ) {
-                                Text(
-                                    text = mode.title,
-                                    color = if (isSelected) ZeroXAccentBright else TextPrimary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = mode.shortCode,
-                                    color = MetallicSilverMuted,
-                                    fontSize = 9.5.sp,
-                                    fontFamily = FontFamily.Monospace
-                                )
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = mode.title,
+                                        color = if (isSelected) Color.White else TextPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = mode.shortCode,
+                                        color = if (isSelected) ZeroXAccentSoft else MetallicSilverMuted,
+                                        fontSize = 9.5.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
                             }
                         }
                     }
@@ -173,37 +184,45 @@ private fun GuardToggleChip(
     modifier: Modifier = Modifier,
     onToggle: () -> Unit
 ) {
-    Surface(
+    Box(
         modifier = modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onToggle),
-        shape = RoundedCornerShape(10.dp),
-        color = if (checked) NeonGreen.copy(alpha = 0.12f) else GlassSteel,
-        border = BorderStroke(1.dp, if (checked) NeonGreen.copy(alpha = 0.55f) else SurfaceTitaniumBorder)
+            .clip(RoundedCornerShape(11.dp))
+            .background(if (checked) ZeroXEmeraldBtnBevel else ZeroXKeycapBevel)
+            .padding(bottom = 2.dp)
     ) {
-        Row(
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .clickable(onClick = onToggle),
+            shape = RoundedCornerShape(11.dp),
+            color = if (checked) NeonGreen.copy(alpha = 0.16f) else ZeroXKeycapMid,
+            border = BorderStroke(1.dp, if (checked) NeonGreen.copy(alpha = 0.65f) else SurfaceTitaniumBorderBright.copy(alpha = 0.6f))
         ) {
-            Text(
-                text = label,
-                color = if (checked) TextPrimary else MetallicSilverMuted,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Icon(
-                imageVector = if (checked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                contentDescription = "$label ${if (checked) "enabled" else "disabled"}",
-                tint = if (checked) NeonGreen else MetallicSilverMuted,
-                modifier = Modifier.size(18.dp)
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = label,
+                    color = if (checked) Color.White else MetallicSilverMuted,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = if (checked) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                    contentDescription = "$label ${if (checked) "enabled" else "disabled"}",
+                    tint = if (checked) NeonGreen else MetallicSilverMuted,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
 }
@@ -334,14 +353,16 @@ fun ExecutionPlanPreviewCard(
                                 Text(perm.title, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                 Text(perm.explanation, color = TextSecondary, fontSize = 11.sp, lineHeight = 15.sp)
                             }
-                            OutlinedButton(
+                            ZeroXShadedButton(
+                                text = "Grant",
                                 onClick = { onOpenPermissionSettings(perm.type) },
-                                modifier = Modifier.heightIn(min = 48.dp),
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, NeonOrange)
-                            ) {
-                                Text("Grant", color = AmberWarning, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                            }
+                                tone = ZeroXButtonTone.CRIMSON_EMBER,
+                                fontSize = 11.5.sp,
+                                cornerRadius = 10.dp,
+                                bevelDepth = 2.dp,
+                                horizontalPadding = 12.dp,
+                                fullWidth = false
+                            )
                         }
                     }
                 }
@@ -408,10 +429,11 @@ fun ExecutionPlanPreviewCard(
         // Consent & Action Controls
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             PrimaryGradientButton(
-                text = if (isBusy) "Executing…" else "Approve & Execute",
+                text = if (isBusy) "Running command…" else "Approve & Execute",
                 icon = Icons.Default.PlayArrow,
                 enabled = !isBusy && plan.state != CommandExecutionState.UNSUPPORTED,
                 onClick = onExecuteClick,
@@ -419,27 +441,26 @@ fun ExecutionPlanPreviewCard(
                     .weight(1.4f)
                     .testTag("command_center_execute_button")
             )
-            OutlinedButton(
-                onClick = onSaveConfigClick,
-                enabled = !isBusy,
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("command_center_save_config_button"),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, MetallicSilverBorder)
-            ) {
-                Icon(Icons.Default.BookmarkAdd, contentDescription = "Save configuration", tint = MetallicSilver, modifier = Modifier.size(18.dp))
-            }
-            OutlinedButton(
+            ZeroXShadedIconButton(
+                icon = Icons.Default.BookmarkAdd,
+                contentDescription = "Save configuration",
+                onClick = { if (!isBusy) onSaveConfigClick() },
+                tint = if (isBusy) TextMuted else NeonCyan,
+                size = 48.dp,
+                modifier = Modifier.testTag("command_center_save_config_button")
+            )
+            ZeroXShadedButton(
+                text = "Cancel",
                 onClick = onCancelClick,
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("command_center_cancel_button"),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, NeonRed.copy(alpha = 0.65f))
-            ) {
-                Text("Cancel", color = ErrorRedBright, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            }
+                tone = ZeroXButtonTone.STEEL_DARK,
+                contentColor = ErrorRedBright,
+                fontSize = 12.sp,
+                cornerRadius = 12.dp,
+                bevelDepth = 3.dp,
+                horizontalPadding = 14.dp,
+                fullWidth = false,
+                modifier = Modifier.testTag("command_center_cancel_button")
+            )
         }
     }
 }
@@ -532,38 +553,41 @@ fun ExecutionReportCard(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            OutlinedButton(
+            ZeroXShadedButton(
+                text = "Restore Session Settings",
+                icon = Icons.Default.Restore,
                 onClick = onRestoreSessionClick,
                 enabled = !isBusy,
+                tone = ZeroXButtonTone.CYAN_PULSE,
+                fontSize = 11.5.sp,
+                cornerRadius = 11.dp,
+                bevelDepth = 2.5.dp,
+                horizontalPadding = 10.dp,
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 48.dp)
-                    .testTag("command_center_restore_button"),
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.65f))
-            ) {
-                Icon(Icons.Default.Restore, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Restore Session Settings", color = NeonCyan, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-            }
+                    .testTag("command_center_restore_button")
+            )
             if (!report.recommendedNavigationTarget.isNullOrBlank()) {
                 val targetLabel = when (report.recommendedNavigationTarget) {
                     "phone_cleanup" -> "Open Cleanup"
                     "reports" -> "Open Reports"
+                    "device_iq" -> "Open Device IQ"
                     else -> "Open Screen"
                 }
-                Button(
+                ZeroXShadedButton(
+                    text = targetLabel,
                     onClick = { onNavigateRoute(report.recommendedNavigationTarget) },
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("command_center_nav_suggestion_button"),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = ZeroXAccent)
-                ) {
-                    Text(targetLabel, color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                }
+                    tone = ZeroXButtonTone.CRIMSON_EMBER,
+                    fontSize = 11.5.sp,
+                    cornerRadius = 11.dp,
+                    bevelDepth = 2.5.dp,
+                    horizontalPadding = 12.dp,
+                    fullWidth = false,
+                    modifier = Modifier.testTag("command_center_nav_suggestion_button")
+                )
             }
         }
     }
@@ -619,22 +643,24 @@ fun CommandHistoryAndConfigsCard(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        OutlinedButton(
+                        ZeroXShadedButton(
+                            text = "Load",
                             onClick = { onLoadConfig(cfg) },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("load_saved_config_${cfg.id}"),
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, ZeroXAccentBright.copy(alpha = 0.6f))
-                        ) {
-                            Text("Load", color = ZeroXAccentBright, fontSize = 11.5.sp)
-                        }
-                        IconButton(
+                            tone = ZeroXButtonTone.EMERALD_READY,
+                            fontSize = 11.5.sp,
+                            cornerRadius = 10.dp,
+                            bevelDepth = 2.dp,
+                            horizontalPadding = 12.dp,
+                            fullWidth = false,
+                            modifier = Modifier.testTag("load_saved_config_${cfg.id}")
+                        )
+                        ZeroXShadedIconButton(
+                            icon = Icons.Default.DeleteOutline,
+                            contentDescription = "Delete configuration",
                             onClick = { onDeleteConfig(cfg.id) },
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(Icons.Default.DeleteOutline, contentDescription = "Delete configuration", tint = MetallicSilverMuted, modifier = Modifier.size(18.dp))
-                        }
+                            tint = MetallicSilverMuted,
+                            size = 48.dp
+                        )
                     }
                 }
             }

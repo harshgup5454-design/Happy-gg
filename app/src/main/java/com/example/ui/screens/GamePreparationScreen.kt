@@ -13,6 +13,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -1250,7 +1251,7 @@ private fun DeveloperOptionsGuidanceCard(
                 shape = RoundedCornerShape(12.dp),
                 border = BorderStroke(1.dp, SurfaceTitaniumBorderBright)
             ) {
-                Icon(Icons.Default.OpenInNew, contentDescription = null, tint = MetallicSilver, modifier = Modifier.size(16.dp))
+                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = MetallicSilver, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = if (isSupported) "Open Developer Options" else "Open Developer Options (Check Support)",

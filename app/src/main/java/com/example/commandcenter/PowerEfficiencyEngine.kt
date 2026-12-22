@@ -342,7 +342,9 @@ object PowerEfficiencyEngine {
             isAppBackgrounded = isAppBackgroundedFlag,
             activePolicies = activePolicies,
             rationaleReasons = reasons,
-            policySwitchCount = policySwitchCounter.get()
+            policySwitchCount = policySwitchCounter.get(),
+            thermalGuardEnabled = thermalGuardEnabled,
+            batteryGuardEnabled = batteryGuardEnabled
         )
         _state.value = evaluation
         return evaluation

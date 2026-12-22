@@ -386,6 +386,12 @@ object CommandCenterHistoryStore {
                 description = "Device IQ, FPS intelligence, and Smart Adaptive setup"
             ),
             CommandSuggestion(
+                label = "Live Ping & Jitter",
+                commandText = "Check network ping and jitter stability",
+                language = CommandInputLanguage.ENGLISH_NATURAL,
+                description = "Runs real TCP latency & stability check"
+            ),
+            CommandSuggestion(
                 label = "Restore & End Session",
                 commandText = "zerox.restore_settings()",
                 language = CommandInputLanguage.PYTHON_SYNTAX,

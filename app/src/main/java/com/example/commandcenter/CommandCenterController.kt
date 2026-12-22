@@ -56,13 +56,15 @@ class CommandCenterController(
                 thermalSeverity = powerEval.thermalRiskLevel,
                 lowEndActive = powerEval.lowEndPolicyActive
             )
+            val voiceEnabled = CommandVoiceAnnouncer.isEnabled(appContext)
             _uiState.update { current ->
                 current.copy(
                     powerEfficiency = powerEval,
                     history = history,
                     savedConfigs = savedConfigs,
                     recentReports = recentReports,
-                    suggestions = suggestions
+                    suggestions = suggestions,
+                    voiceFeedbackEnabled = voiceEnabled
                 )
             }
         }
@@ -230,14 +232,17 @@ class CommandCenterController(
             return
         }
 
+        val startedAtMs = android.os.SystemClock.elapsedRealtime()
         activeJob?.cancel()
+        CommandVoiceAnnouncer.announceRunning(appContext)
         _uiState.update {
             it.copy(
                 rawInput = input,
                 detectedLanguage = ThreeLanguageCommandParser.detectLanguage(input),
                 executionState = CommandExecutionState.ANALYZING,
                 activePlan = null,
-                statusBanner = null,
+                statusBanner = "Running the command…",
+                runningPhaseText = "Parsing command & verifying safety rules…",
                 isBusy = true
             )
         }
@@ -274,9 +279,11 @@ class CommandCenterController(
                             executionState = CommandExecutionState.FAILED,
                             history = updatedHistory,
                             statusBanner = parsed.syntaxErrors.firstOrNull(),
+                            runningPhaseText = null,
                             isBusy = false
                         )
                     }
+                    CommandVoiceAnnouncer.announceCompleted(appContext, CommandExecutionState.FAILED)
                     return@launch
                 }
 
@@ -288,12 +295,18 @@ class CommandCenterController(
                             activePlan = null,
                             executionState = CommandExecutionState.READY,
                             statusBanner = parsed.ambiguities.firstOrNull(),
+                            runningPhaseText = null,
                             isBusy = false
                         )
                     }
                     return@launch
                 }
 
+                _uiState.update {
+                    it.copy(
+                        runningPhaseText = "Running the command… checking Device IQ & permissions…"
+                    )
+                }
                 // Always build an inspected preview plan requiring explicit user confirmation before executing system changes
                 val rawPlan = MasterCommandOrchestrator.buildExecutionPlan(
                     context = appContext,
@@ -308,13 +321,14 @@ class CommandCenterController(
                 } else {
                     rawPlan
                 }
+                val elapsedMs = (android.os.SystemClock.elapsedRealtime() - startedAtMs).coerceAtLeast(1L)
                 val baseBanner = when (plan.state) {
                     CommandExecutionState.UNSUPPORTED ->
                         plan.unsupportedExplanations.firstOrNull() ?: "Requested operation is not supported by Android."
                     CommandExecutionState.WAITING_FOR_PERMISSION ->
-                        "Required Android permission is not granted yet. Review permission rationale below."
+                        "Required Android permission is not granted yet (${elapsedMs} ms). Review permission rationale below."
                     else ->
-                        "Plan ready for ${plan.targetGameDisplayName}: ${plan.automaticReadyCount} automatic, ${plan.permissionBlockedCount} permission-needed, ${plan.manualOnlyCount} manual."
+                        "Plan ready for ${plan.targetGameDisplayName} (${elapsedMs} ms): ${plan.automaticReadyCount} automatic, ${plan.permissionBlockedCount} permission-needed, ${plan.manualOnlyCount} manual."
                 }
                 val previewBanner = if (!validationNote.isNullOrBlank()) {
                     "$validationNote $baseBanner"
@@ -329,6 +343,7 @@ class CommandCenterController(
                         powerEfficiency = plan.powerEfficiency,
                         executionState = plan.state,
                         statusBanner = previewBanner,
+                        runningPhaseText = null,
                         isBusy = false
                     )
                 }
@@ -337,6 +352,7 @@ class CommandCenterController(
                     it.copy(
                         executionState = CommandExecutionState.CANCELLED,
                         statusBanner = "Command analysis cancelled.",
+                        runningPhaseText = null,
                         isBusy = false
                     )
                 }
@@ -345,9 +361,11 @@ class CommandCenterController(
                     it.copy(
                         executionState = CommandExecutionState.FAILED,
                         statusBanner = "Command analysis failed: ${e.message ?: "Unexpected error"}",
+                        runningPhaseText = null,
                         isBusy = false
                     )
                 }
+                CommandVoiceAnnouncer.announceCompleted(appContext, CommandExecutionState.FAILED)
             }
         }
     }
@@ -363,11 +381,14 @@ class CommandCenterController(
         val plan = _uiState.value.activePlan ?: return
         if (_uiState.value.isBusy) return
 
+        val startedAtMs = android.os.SystemClock.elapsedRealtime()
         activeJob?.cancel()
+        CommandVoiceAnnouncer.announceRunning(appContext)
         _uiState.update {
             it.copy(
                 executionState = CommandExecutionState.EXECUTING,
-                statusBanner = "Executing authorized actions and verifying system state...",
+                statusBanner = "Running the command…",
+                runningPhaseText = "Applying authorized actions & verifying system state…",
                 isBusy = true
             )
         }
@@ -389,6 +410,7 @@ class CommandCenterController(
 
                 onAfterExecution?.invoke(report)
 
+                val elapsedMs = (android.os.SystemClock.elapsedRealtime() - startedAtMs).coerceAtLeast(1L)
                 _uiState.update {
                     it.copy(
                         activePlan = null,
@@ -398,10 +420,12 @@ class CommandCenterController(
                         history = latestHistory,
                         savedConfigs = latestConfigs,
                         recentReports = latestReports,
-                        statusBanner = report.summaryText,
+                        statusBanner = "${report.summaryText} (${elapsedMs} ms)",
+                        runningPhaseText = null,
                         isBusy = false
                     )
                 }
+                CommandVoiceAnnouncer.announceCompleted(appContext, report.executionState)
             } catch (_: CancellationException) {
                 withContext(Dispatchers.IO) {
                     CommandCenterHistoryStore.recordHistory(
@@ -424,6 +448,7 @@ class CommandCenterController(
                         executionState = CommandExecutionState.CANCELLED,
                         history = latestHistory,
                         statusBanner = "Execution cancelled safely.",
+                        runningPhaseText = null,
                         isBusy = false
                     )
                 }
@@ -432,9 +457,11 @@ class CommandCenterController(
                     it.copy(
                         executionState = CommandExecutionState.FAILED,
                         statusBanner = "Execution failed: ${e.message ?: "Unexpected error"}",
+                        runningPhaseText = null,
                         isBusy = false
                     )
                 }
+                CommandVoiceAnnouncer.announceCompleted(appContext, CommandExecutionState.FAILED)
             }
         }
     }
@@ -454,6 +481,7 @@ class CommandCenterController(
                 } else {
                     "Cancelled."
                 },
+                runningPhaseText = null,
                 isBusy = false
             )
         }
@@ -486,7 +514,14 @@ class CommandCenterController(
     ) {
         val appContext = context.applicationContext
         if (_uiState.value.isBusy) return
-        _uiState.update { it.copy(isBusy = true, statusBanner = "Restoring pre-session baseline...") }
+        CommandVoiceAnnouncer.announceRunning(appContext)
+        _uiState.update {
+            it.copy(
+                isBusy = true,
+                statusBanner = "Running the command…",
+                runningPhaseText = "Restoring original system settings…"
+            )
+        }
 
         activeJob = scope.launch {
             try {
@@ -507,16 +542,27 @@ class CommandCenterController(
                     it.copy(
                         powerEfficiency = eval,
                         statusBanner = msg,
+                        runningPhaseText = null,
                         isBusy = false
                     )
                 }
+                CommandVoiceAnnouncer.announceCompleted(
+                    appContext,
+                    if (result.failedRetryable.isNotEmpty() || result.permissionUnavailable.isNotEmpty()) {
+                        CommandExecutionState.PARTIALLY_COMPLETED
+                    } else {
+                        CommandExecutionState.COMPLETED
+                    }
+                )
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
                         statusBanner = "Restore error: ${e.message ?: "Unexpected failure"}",
+                        runningPhaseText = null,
                         isBusy = false
                     )
                 }
+                CommandVoiceAnnouncer.announceCompleted(appContext, CommandExecutionState.FAILED)
             }
         }
     }
@@ -634,6 +680,20 @@ class CommandCenterController(
         }
     }
 
+    fun setVoiceFeedbackEnabled(context: Context, enabled: Boolean) {
+        val appContext = context.applicationContext
+        CommandVoiceAnnouncer.setEnabled(appContext, enabled)
+        _uiState.update {
+            it.copy(
+                voiceFeedbackEnabled = enabled,
+                statusBanner = if (enabled) "Voice command feedback turned on." else "Voice command feedback muted."
+            )
+        }
+        if (enabled) {
+            CommandVoiceAnnouncer.speak(appContext, "Voice feedback enabled", flushQueue = true)
+        }
+    }
+
     fun clearStatusBanner() {
         _uiState.update { it.copy(statusBanner = null) }
     }
@@ -641,5 +701,6 @@ class CommandCenterController(
     fun cancelActiveJobs() {
         activeJob?.cancel()
         activeJob = null
+        _uiState.update { it.copy(runningPhaseText = null, isBusy = false) }
     }
 }

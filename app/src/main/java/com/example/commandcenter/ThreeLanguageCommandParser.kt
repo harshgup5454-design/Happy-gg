@@ -487,7 +487,7 @@ object ThreeLanguageCommandParser {
                     boolArg = enabled
                 )
             }
-            "analyzedevice", "rundiagnostics", "rundeviciq", "rundeviceiq", "checkcapabilities" -> {
+            "analyzedevice", "rundiagnostics", "rundeviceiq", "checkcapabilities" -> {
                 StructuredCommandOperation(
                     intent = CommandIntentType.ANALYZE_DEVICE,
                     rawStatement = rawStatement
@@ -685,7 +685,7 @@ object ThreeLanguageCommandParser {
 
         // Split multi-instruction sentences safely into clauses
         val clauses = rawInput
-            .split(Regex("""(?:\.|;|,\s*then\b|\band\b(?=\s+(?:prioritize|reduce|protect|check|inspect|analyze|prepare|enable|disable|set|mute|hide|show|restore|end|open|save|load)))""", RegexOption.IGNORE_CASE))
+            .split(Regex("""(?:\.|;|,\s*then\b|\band\b(?=\s+(?:prioritize|reduce|protect|check|inspect|analyze|prepare|enable|disable|set|mute|hide|show|restore|end|open|save|load|lock|unlock|cool|start|launch)))""", RegexOption.IGNORE_CASE))
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .ifEmpty { listOf(rawInput.trim()) }
@@ -744,8 +744,10 @@ object ThreeLanguageCommandParser {
 
             // 3. Prepare / Game Booster orchestration
             if (c.contains("prepare") || c.contains("ready for") || c.contains("play ") ||
+                c.contains("quick boost") || c.contains("cool down") || c.contains("cool phone") ||
                 c.contains("gaming session") || c.contains("game booster") || c.contains("optimize for") ||
-                clauseGame != null && (c.contains("stability") || c.contains("low-resource"))
+                c.contains("reduce lag") || c.contains("stop lag") || c.contains("fix lag") || c.contains("stutter") ||
+                clauseGame != null && (c.contains("stability") || c.contains("low-resource") || c.contains("launch") || c.contains("open"))
             ) {
                 sawBoosterGoal = true
                 operations.add(
@@ -756,10 +758,22 @@ object ThreeLanguageCommandParser {
                     )
                 )
             }
+            if (c.contains("start session") || c.contains("track session") ||
+                (clauseGame != null && (c.startsWith("launch ") || c.contains("launch $clauseGame".lowercase(Locale.US))))
+            ) {
+                operations.add(
+                    StructuredCommandOperation(
+                        intent = CommandIntentType.START_SESSION,
+                        rawStatement = clause,
+                        targetGameQuery = clauseGame
+                    )
+                )
+            }
 
             // 4. Device / Capabilities inspection
             if (c.contains("analyze") || c.contains("device iq") || c.contains("capabilit") ||
-                c.contains("inspect my device") || c.contains("hardware") || c.contains("check my phone")
+                c.contains("inspect my device") || c.contains("hardware") || c.contains("check my phone") ||
+                c == "status" || c.contains("device status") || c.contains("check status") || c.contains("diagnostics")
             ) {
                 sawAnalyze = true
                 operations.add(
@@ -772,7 +786,9 @@ object ThreeLanguageCommandParser {
             }
 
             // 5. Thermal protection
-            if (c.contains("thermal") || c.contains("overheat") || c.contains("overheating") || c.contains("heat") || c.contains("hot")) {
+            if (c.contains("thermal") || c.contains("overheat") || c.contains("overheating") ||
+                c.contains("heat") || c.contains("hot") || c.contains("cool down") || c.contains("cool phone")
+            ) {
                 operations.add(
                     StructuredCommandOperation(
                         intent = CommandIntentType.ENABLE_THERMAL_GUARD,
@@ -788,7 +804,7 @@ object ThreeLanguageCommandParser {
                     StructuredCommandOperation(
                         intent = CommandIntentType.ENABLE_BATTERY_GUARD,
                         rawStatement = clause,
-                        boolArg = true
+                        boolArg = !c.contains("disable battery guard") && !c.contains("battery guard off")
                     )
                 )
             }
@@ -803,7 +819,9 @@ object ThreeLanguageCommandParser {
                     )
                 )
             }
-            if (c.contains("background work") || c.contains("unnecessary work") || c.contains("polling") || c.contains("overhead")) {
+            if (c.contains("background work") || c.contains("unnecessary work") || c.contains("polling") ||
+                c.contains("overhead") || c.contains("reduce lag") || c.contains("stop lag") || c.contains("stutter")
+            ) {
                 operations.add(
                     StructuredCommandOperation(
                         intent = CommandIntentType.APPLY_POWER_EFFICIENCY,
@@ -814,7 +832,7 @@ object ThreeLanguageCommandParser {
             }
 
             // 8. FPS Intelligence
-            if (c.contains("fps") || c.contains("frame rate") || c.contains("frame stability")) {
+            if (c.contains("fps") || c.contains("frame rate") || c.contains("frame stability") || c.contains("stutter")) {
                 operations.add(
                     StructuredCommandOperation(
                         intent = CommandIntentType.INSPECT_FPS_INTELLIGENCE,
@@ -845,12 +863,56 @@ object ThreeLanguageCommandParser {
                     )
                 )
             }
-            if (c.contains("lock rotation") || c.contains("auto-rotate") || c.contains("orientation lock")) {
+            val pctMatch = Regex("""brightness\D{0,10}(\d{1,3})\s*%""").find(c)
+            val rawBrightMatch = Regex("""brightness\D{0,10}(\d{1,3})\b""").find(c)
+            val parsedBrightness: Int? = when {
+                pctMatch != null -> {
+                    val pct = pctMatch.groupValues[1].toIntOrNull()?.coerceIn(1, 100)
+                    pct?.let { ((it / 100f) * 255f).toInt().coerceIn(1, 255) }
+                }
+                rawBrightMatch != null -> rawBrightMatch.groupValues[1].toIntOrNull()?.coerceIn(1, 255)
+                c.contains("max brightness") || c.contains("full brightness") -> 255
+                c.contains("dim screen") || c.contains("low brightness") -> 75
+                else -> null
+            }
+            if (parsedBrightness != null) {
                 operations.add(
                     StructuredCommandOperation(
                         intent = CommandIntentType.CONFIGURE_DISPLAY,
                         rawStatement = clause,
-                        boolArg = !c.contains("unlock") && !c.contains("off"),
+                        intArg = parsedBrightness,
+                        stringArg = "brightness"
+                    )
+                )
+            }
+            val timeoutMinMatch = Regex("""timeout\D{0,10}(\d{1,2})\s*(?:m|min|mins|minute|minutes)\b""").find(c)
+            val timeoutSecMatch = Regex("""timeout\D{0,10}(\d{2,4})\s*(?:s|sec|secs|second|seconds)?\b""").find(c)
+            val parsedTimeoutSec: Int? = when {
+                timeoutMinMatch != null -> timeoutMinMatch.groupValues[1].toIntOrNull()?.times(60)?.coerceIn(30, 1800)
+                timeoutSecMatch != null -> timeoutSecMatch.groupValues[1].toIntOrNull()?.coerceIn(15, 1800)
+                else -> null
+            }
+            if (parsedTimeoutSec != null) {
+                operations.add(
+                    StructuredCommandOperation(
+                        intent = CommandIntentType.CONFIGURE_DISPLAY,
+                        rawStatement = clause,
+                        intArg = parsedTimeoutSec,
+                        stringArg = "timeout"
+                    )
+                )
+            }
+            if (c.contains("lock rotation") || c.contains("unlock rotation") ||
+                c.contains("allow rotation") || c.contains("auto-rotate") ||
+                c.contains("auto rotate") || c.contains("orientation lock")
+            ) {
+                val shouldLock = !c.contains("unlock") && !c.contains("allow rotation") &&
+                    !(c.contains("auto-rotate on") || c.contains("auto rotate on") || c.contains("enable auto-rotate"))
+                operations.add(
+                    StructuredCommandOperation(
+                        intent = CommandIntentType.CONFIGURE_DISPLAY,
+                        rawStatement = clause,
+                        boolArg = shouldLock,
                         stringArg = "rotate_lock"
                     )
                 )
@@ -908,6 +970,19 @@ object ThreeLanguageCommandParser {
                         stringArg = clauseGame ?: "Saved Preset"
                     )
                 )
+            }
+            val loadCfgMatch = Regex("""(?:load|use|apply)\s+(?:config|configuration|preset)\s+(.+)""").find(clause.trim())
+            if (loadCfgMatch != null) {
+                val cfgName = loadCfgMatch.groupValues[1].trim().trim('"', '\'')
+                if (cfgName.isNotBlank()) {
+                    operations.add(
+                        StructuredCommandOperation(
+                            intent = CommandIntentType.LOAD_CONFIGURATION,
+                            rawStatement = clause,
+                            stringArg = cfgName
+                        )
+                    )
+                }
             }
         }
 
