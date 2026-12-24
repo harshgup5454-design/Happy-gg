@@ -174,12 +174,18 @@ class GamingCompanionController(
                 PermissionManager.markNotificationPermissionRequested(context)
                 permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
-        } else {
+        } else if (previewSdkInt >= Build.VERSION_CODES.O) {
             val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
                 putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             runCatching { context.startActivity(intent) }
+        } else {
+            val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(fallback) }
         }
     }
 

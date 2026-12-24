@@ -280,11 +280,9 @@ object ThermalMonitor {
                     throw UnsupportedOperationException("Simulated HAL failure on thermalHeadroomThresholds")
                 }
                 val th = pm.thermalHeadroomThresholds
-                if (th != null) {
-                    for (v in th.values) {
-                        if (v != null && !v.isNaN() && v.isFinite() && v >= 0f) {
-                            thresholds.add(v)
-                        }
+                for (v in th.values) {
+                    if (v != null && !v.isNaN() && v.isFinite() && v >= 0f) {
+                        thresholds.add(v)
                     }
                 }
             } catch (_: SecurityException) {

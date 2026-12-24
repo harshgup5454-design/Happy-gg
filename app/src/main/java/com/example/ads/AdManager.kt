@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
+import android.util.Log
 import com.example.BuildConfig
 import com.example.data.MembershipManager
 import com.example.data.ProtectionSeverity
@@ -105,6 +106,7 @@ data class AdManagerState(
     val canRequestAds: Boolean = false,
     val isPrivacyOptionsRequired: Boolean = false,
     val isNetworkAvailable: Boolean = true,
+    val isNetworkValidated: Boolean = true,
     val isTestMode: Boolean = AdMobConfig.IS_TEST_MODE,
     val readyAdaptersCount: Int = 0,
     val totalAdaptersCount: Int = 0,
@@ -120,7 +122,8 @@ data class AdManagerState(
     val noFillCount: Int = 0,
     val failedCount: Int = 0,
     val lastErrorCode: Int? = null,
-    val lastAdError: String? = null
+    val lastAdError: String? = null,
+    val lastSuppressionReason: String? = null
 )
 
 interface AdManager {
@@ -129,6 +132,9 @@ interface AdManager {
     fun isAdFreeEntitled(): Boolean
 
     fun canDisplayAds(visibilityContext: AdVisibilityContext): Boolean
+
+    fun explainCannotDisplayReason(visibilityContext: AdVisibilityContext): String? =
+        if (canDisplayAds(visibilityContext)) null else "SUPPRESSED"
 
     fun startConsentAndSdkFlow(activity: Activity)
 
@@ -173,13 +179,16 @@ open class DefaultAdManager(
 
     fun isNativeSponsoredSuppressed(): Boolean = isProEntitlementActive()
 
-    override fun canDisplayAds(visibilityContext: AdVisibilityContext): Boolean {
+    override fun canDisplayAds(visibilityContext: AdVisibilityContext): Boolean =
+        explainCannotDisplayReason(visibilityContext) == null
+
+    override fun explainCannotDisplayReason(visibilityContext: AdVisibilityContext): String? {
         val state = _adState.value
-        if (!state.canRequestAds) return false
-        if (!state.isNetworkAvailable) return false
+        if (!state.canRequestAds) return "CONSENT_NOT_READY (${state.consentStatusMessage})"
+        if (!state.isNetworkAvailable) return "OFFLINE (no active internet network)"
 
         if (visibilityContext.location == AdScreenLocation.REPORTS_NATIVE_SPONSORED && isProEntitlementActive()) {
-            return false
+            return "PRO_ENTITLED (native sponsored hidden)"
         }
 
         val isAllowedLocation = when (visibilityContext.location) {
@@ -196,25 +205,25 @@ open class DefaultAdManager(
             AdScreenLocation.SETTINGS_OR_PERMISSIONS,
             AdScreenLocation.LOADING_OR_DIALOG -> false
         }
-        if (!isAllowedLocation) return false
+        if (!isAllowedLocation) return "DISALLOWED_LOCATION (${visibilityContext.location})"
 
-        if (visibilityContext.isGamingSessionActive) return false
-        if (visibilityContext.isAutopilotSessionActive) return false
-        if (visibilityContext.isBenchmarking) return false
-        if (visibilityContext.isScanning) return false
-        if (visibilityContext.isLabRunning) return false
-        if (visibilityContext.isSpeedTesting) return false
-        if (visibilityContext.isAimTrainingActive) return false
-        if (visibilityContext.isPermissionOrLoadingActive) return false
-        if (visibilityContext.hasWarningOrErrorDialog) return false
+        if (visibilityContext.isGamingSessionActive) return "GAMING_SESSION_ACTIVE"
+        if (visibilityContext.isAutopilotSessionActive) return "AUTOPILOT_SESSION_ACTIVE"
+        if (visibilityContext.isBenchmarking) return "BENCHMARKING_ACTIVE"
+        if (visibilityContext.isScanning) return "SCANNING_ACTIVE"
+        if (visibilityContext.isLabRunning) return "LAB_RUNNING"
+        if (visibilityContext.isSpeedTesting) return "SPEED_TEST_ACTIVE"
+        if (visibilityContext.isAimTrainingActive) return "AIM_TRAINING_ACTIVE"
+        if (visibilityContext.isPermissionOrLoadingActive) return "PERMISSION_OR_LOADING_ACTIVE"
+        if (visibilityContext.hasWarningOrErrorDialog) return "WARNING_OR_ERROR_DIALOG"
 
         if (visibilityContext.thermalSeverity == ProtectionSeverity.WARNING ||
             visibilityContext.thermalSeverity == ProtectionSeverity.CRITICAL
         ) {
-            return false
+            return "THERMAL_PROTECTION_${visibilityContext.thermalSeverity.name}"
         }
 
-        return true
+        return null
     }
 
     override fun startConsentAndSdkFlow(activity: Activity) {
@@ -324,7 +333,11 @@ open class DefaultAdManager(
     }
 
     override fun refreshNetworkStatus(context: Context): Boolean {
-        val online = isOnline(context)
+        val (online, validated) = readNetworkStatus(context)
+        val prev = _adState.value
+        if (prev.isNetworkAvailable != online || prev.isNetworkValidated != validated) {
+            Log.w("ZeroXAds", "Network status changed: online=$online, validated=$validated")
+        }
         _adState.update { current ->
             val readyMsg = if (AdMobConfig.IS_TEST_MODE) {
                 "AdMob Test SDK Ready (Test Units Only)"
@@ -333,6 +346,7 @@ open class DefaultAdManager(
             }
             current.copy(
                 isNetworkAvailable = online,
+                isNetworkValidated = validated,
                 isTestMode = AdMobConfig.IS_TEST_MODE,
                 sdkStatusMessage = if (!online) {
                     "Offline mode — ads hidden without impact to tools"
@@ -436,19 +450,22 @@ open class DefaultAdManager(
         _adState.update(transform)
     }
 
-    private fun isOnline(context: Context): Boolean {
+    private fun readNetworkStatus(context: Context): Pair<Boolean, Boolean> {
         return try {
-            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false to false
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                val activeNetwork = cm.activeNetwork ?: return false
-                val caps = cm.getNetworkCapabilities(activeNetwork) ?: return false
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                val activeNetwork = cm.activeNetwork ?: return false to false
+                val caps = cm.getNetworkCapabilities(activeNetwork) ?: return false to false
+                val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                val isValidated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                hasInternet to isValidated
             } else {
                 @Suppress("DEPRECATION")
-                cm.activeNetworkInfo?.isConnected == true
+                val connected = cm.activeNetworkInfo?.isConnected == true
+                connected to connected
             }
         } catch (_: Exception) {
-            false
+            false to false
         }
     }
 }

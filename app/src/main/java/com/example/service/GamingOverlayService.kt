@@ -328,8 +328,8 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         private val _diagnosticLogs = MutableStateFlow<List<String>>(emptyList())
         val diagnosticLogs: StateFlow<List<String>> = _diagnosticLogs.asStateFlow()
 
-        private val timeFormatThreadLocal = ThreadLocal.withInitial {
-            SimpleDateFormat("HH:mm:ss", Locale.US)
+        private val timeFormatThreadLocal = object : ThreadLocal<SimpleDateFormat>() {
+            override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
         }
 
         fun logEvent(message: String) {
@@ -2094,6 +2094,7 @@ internal class OverlayTouchContainer(
                 isDragging = false
                 openedBySwipe = false
                 if (!wasDragging && !wasSwipe) {
+                    performClick()
                     onTapOpen()
                 }
                 return true
@@ -2105,6 +2106,10 @@ internal class OverlayTouchContainer(
             }
         }
         return super.onTouchEvent(event)
+    }
+
+    override fun performClick(): Boolean {
+        return super.performClick()
     }
 }
 

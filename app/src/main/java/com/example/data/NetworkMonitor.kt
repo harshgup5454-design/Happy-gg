@@ -335,6 +335,8 @@ object NetworkMonitor {
     @VisibleForTesting
     internal var pingStabilityOverrideForTesting: NetworkBurstResult? = null
 
+    internal fun hasPingStabilityOverride(): Boolean = pingStabilityOverrideForTesting != null
+
     fun resetForTesting() {
         pingStabilityOverrideForTesting = null
         networkHistory.clear()

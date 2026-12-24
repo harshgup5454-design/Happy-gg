@@ -410,14 +410,12 @@ object DeviceCapabilityProbe {
             var detectedLevelFromInfo: Int? = levelInt
             try {
                 val features = pm.systemAvailableFeatures
-                if (features != null) {
-                    for (feature in features) {
-                        val name = feature?.name ?: continue
-                        if (name == PackageManager.FEATURE_VULKAN_HARDWARE_VERSION && feature.version > 0) {
-                            versionCode = feature.version
-                        } else if (name == PackageManager.FEATURE_VULKAN_HARDWARE_LEVEL && detectedLevelFromInfo == null) {
-                            detectedLevelFromInfo = feature.version
-                        }
+                for (feature in features) {
+                    val name = feature?.name ?: continue
+                    if (name == PackageManager.FEATURE_VULKAN_HARDWARE_VERSION && feature.version > 0) {
+                        versionCode = feature.version
+                    } else if (name == PackageManager.FEATURE_VULKAN_HARDWARE_LEVEL && detectedLevelFromInfo == null) {
+                        detectedLevelFromInfo = feature.version
                     }
                 }
             } catch (_: Exception) {}

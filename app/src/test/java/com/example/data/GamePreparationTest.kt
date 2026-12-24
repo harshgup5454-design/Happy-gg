@@ -12,6 +12,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.ui.screens.GamePreparationIntroDialog
@@ -113,10 +114,10 @@ class GamePreparationTest {
             }
         }
 
-        composeTestRule.onNodeWithText("Prepare Your Phone for Gaming").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("game_prep_intro_prepare_button").assertIsDisplayed().performClick()
-        composeTestRule.onNodeWithTag("game_prep_intro_customize_button").assertIsDisplayed().performClick()
-        composeTestRule.onNodeWithTag("game_prep_intro_skip_button").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithText("Before you jump in").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("game_prep_intro_prepare_button").performScrollTo().assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("game_prep_intro_customize_button").performScrollTo().assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithTag("game_prep_intro_skip_button").performScrollTo().assertIsDisplayed().performClick()
 
         assertEquals(1, prepareClicks)
         assertEquals(1, customizeClicks)

@@ -88,7 +88,7 @@ object MasterCommandOrchestrator {
 
         // 5. Network diagnostics (skip blocking ping probe if offline unless a test override is installed)
         val baseNetStats = NetworkMonitor.getNetworkStats(appContext)
-        val canProbeNetwork = baseNetStats.isConnected || NetworkMonitor.pingStabilityOverrideForTesting != null
+        val canProbeNetwork = baseNetStats.isConnected || NetworkMonitor.hasPingStabilityOverride()
         val netStats = if (parsed.requestedNetworkCheck && !powerEval.deferNetworkProbes && canProbeNetwork) {
             val burst = NetworkMonitor.measurePingStability()
             baseNetStats.copy(
@@ -907,7 +907,7 @@ object MasterCommandOrchestrator {
 
             CommandActionKind.RUN_NETWORK_CHECK -> {
                 val liveNet = NetworkMonitor.getNetworkStats(appContext)
-                if (!liveNet.isConnected && NetworkMonitor.pingStabilityOverrideForTesting == null) {
+                if (!liveNet.isConnected && !NetworkMonitor.hasPingStabilityOverride()) {
                     action.copy(
                         verificationState = ActionVerificationState.PARTIAL,
                         verificationDetail = "Device appears offline (${liveNet.connectionType}); connect to Wi-Fi or mobile data to run live ping check."

@@ -2,6 +2,7 @@ package com.example.ads
 
 import android.app.Activity
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import com.example.BuildConfig
 import com.google.android.gms.ads.MobileAds
@@ -23,9 +24,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 object ConsentManager {
 
     private const val TAG = "ZeroXAds"
+    private const val CONSENT_IN_FLIGHT_TIMEOUT_MS = 30_000L
     private val isMobileAdsInitStarted = AtomicBoolean(false)
     private val isMobileAdsInitCompleted = AtomicBoolean(false)
     private val isConsentFlowInFlight = AtomicBoolean(false)
+    @Volatile
+    private var consentFlowStartedElapsedMs = 0L
     @Volatile
     private var lastReadyAdapters = 0
     @Volatile
@@ -50,9 +54,17 @@ object ConsentManager {
         onSdkInitialized: (initialized: Boolean, readyCount: Int, totalCount: Int, sdkMessage: String) -> Unit
     ) {
         val appContext = activity.applicationContext
+        val now = SystemClock.elapsedRealtime()
+        if (isConsentFlowInFlight.get() && consentFlowStartedElapsedMs > 0L &&
+            now - consentFlowStartedElapsedMs >= CONSENT_IN_FLIGHT_TIMEOUT_MS
+        ) {
+            Log.w(TAG, "UMP consent check exceeded ${CONSENT_IN_FLIGHT_TIMEOUT_MS / 1000}s; resetting stale in-flight lock")
+            isConsentFlowInFlight.set(false)
+        }
         if (!isConsentFlowInFlight.compareAndSet(false, true)) {
             return
         }
+        consentFlowStartedElapsedMs = now
         try {
             val consentInformation = UserMessagingPlatform.getConsentInformation(appContext)
 
@@ -67,6 +79,7 @@ object ConsentManager {
 
             val params = paramsBuilder.build()
 
+            Log.w(TAG, "UMP consent check start: priorCanRequest=${safeCanRequestAds(consentInformation)}, testMode=${AdMobConfig.IS_TEST_MODE}")
             consentInformation.requestConsentInfoUpdate(
                 activity,
                 params,
@@ -126,6 +139,7 @@ object ConsentManager {
 
             // Also honor prior-session consent immediately without duplicating init
             if (safeCanRequestAds(consentInformation)) {
+                Log.w(TAG, "UMP prior-session consent active: starting MobileAds init immediately")
                 onConsentUpdated(
                     true,
                     isPrivacyOptionsRequired(appContext),
@@ -155,7 +169,7 @@ object ConsentManager {
             return
         }
         if (!isMobileAdsInitStarted.compareAndSet(false, true)) {
-            onSdkInitialized(false, lastReadyAdapters, lastTotalAdapters, "AdMob SDK initialization in progress...")
+            Log.w(TAG, "MobileAds init already in progress; waiting for active callback")
             return
         }
 
@@ -217,6 +231,7 @@ object ConsentManager {
         isMobileAdsInitStarted.set(false)
         isMobileAdsInitCompleted.set(false)
         isConsentFlowInFlight.set(false)
+        consentFlowStartedElapsedMs = 0L
         lastReadyAdapters = 0
         lastTotalAdapters = 0
     }

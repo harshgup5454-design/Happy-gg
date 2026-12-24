@@ -150,8 +150,15 @@ internal class EdgeGuardStripView(
     }
 
     override fun onTouchEvent(event: MotionEvent?): Boolean {
+        if (event?.actionMasked == MotionEvent.ACTION_UP) {
+            performClick()
+        }
         // Consume accidental touches on the outer bezel strip without forwarding to underlying game
         return true
+    }
+
+    override fun performClick(): Boolean {
+        return super.performClick()
     }
 
     override fun onDraw(canvas: Canvas) {

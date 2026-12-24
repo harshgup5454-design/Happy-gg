@@ -649,6 +649,73 @@ fun SettingsScreen(
                             fontSize = 11.sp
                         )
                     }
+
+                    // Read-only live AdMob status visible in both debug & release builds
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = GlassSteel,
+                        border = BorderStroke(1.dp, SurfaceTitaniumBorder.copy(alpha = 0.7f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_ad_status_summary")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            val netLabel = when {
+                                !adState.isNetworkAvailable -> "Offline"
+                                adState.isNetworkValidated -> "Online"
+                                else -> "Unvalidated"
+                            }
+                            Text(
+                                text = "Ad Status · SDK: ${if (adState.isSdkInitialized) "Ready" else "Pending"} · Consent: ${if (adState.canRequestAds) "OK" else "Pending"} · Net: $netLabel",
+                                style = TelemetryMonoStyle.copy(fontSize = 9.5.sp),
+                                color = TextSecondary
+                            )
+                            Text(
+                                text = "Req ${adState.totalRequestsCount} · Ok ${adState.totalLoadedCount} · NoFill ${adState.noFillCount} · Err ${adState.failedCount} · Home: ${adState.homeBannerStatus.name} · Native: ${adState.nativeSponsoredStatus.name}",
+                                style = TelemetryMonoStyle.copy(fontSize = 9.5.sp),
+                                color = MetallicSilver
+                            )
+                            if (!adState.lastAdError.isNullOrBlank() || adState.lastErrorCode != null) {
+                                Text(
+                                    text = buildString {
+                                        append("Last Error")
+                                        adState.lastErrorCode?.let { append(" [$it]") }
+                                        append(": ")
+                                        append(adState.lastAdError ?: "Unknown load error")
+                                    },
+                                    color = ErrorRedBright,
+                                    fontSize = 9.5.sp,
+                                    lineHeight = 13.sp
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    val act = context.findActivity()
+                                    if (act != null) {
+                                        adManager.refreshNetworkStatus(context)
+                                        adManager.retryConsentAndSdkFlow(act)
+                                        privacyActionFeedback = "Refreshing ad connection..."
+                                    } else {
+                                        privacyActionFeedback = "Activity unavailable."
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_refresh_ads_button")
+                            ) {
+                                Text(
+                                    text = "Refresh Ad Status",
+                                    color = ZeroXAccentSoft,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

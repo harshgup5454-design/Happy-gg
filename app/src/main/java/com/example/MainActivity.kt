@@ -223,8 +223,10 @@ class MainActivity : ComponentActivity() {
                 }
                 var showGamePrepIntro by rememberSaveable {
                     mutableStateOf(
-                        (!isRunningUnderRobolectric() || GamePreparationManager.allowIntroInRobolectricForTesting) &&
-                            GamePreparationManager.shouldShowFirstTimeIntro(applicationContext)
+                        GamePreparationManager.shouldShowIntroInCurrentEnvironment(
+                            context = applicationContext,
+                            isRobolectric = isRunningUnderRobolectric()
+                        )
                     )
                 }
                 var openGamePrepConfirmOnEnter by rememberSaveable { mutableStateOf(false) }
@@ -374,6 +376,34 @@ class MainActivity : ComponentActivity() {
                     isOverlayHudRunning = isOverlayHudRunning,
                     isNoHudSessionActive = isNoHudSessionActive
                 )
+
+                DisposableEffect(applicationContext) {
+                    val cm = applicationContext.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+                    val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+                        override fun onAvailable(network: android.net.Network) {
+                            GoogleAdMobManager.refreshNetworkStatus(applicationContext)
+                        }
+
+                        override fun onLost(network: android.net.Network) {
+                            GoogleAdMobManager.refreshNetworkStatus(applicationContext)
+                        }
+
+                        override fun onCapabilitiesChanged(
+                            network: android.net.Network,
+                            networkCapabilities: android.net.NetworkCapabilities
+                        ) {
+                            GoogleAdMobManager.refreshNetworkStatus(applicationContext)
+                        }
+                    }
+                    try {
+                        cm?.registerDefaultNetworkCallback(callback)
+                    } catch (_: Throwable) {}
+                    onDispose {
+                        try {
+                            cm?.unregisterNetworkCallback(callback)
+                        } catch (_: Throwable) {}
+                    }
+                }
 
                 LaunchedEffect(canStartAdsNow, adManagerState.canRequestAds, adManagerState.isNetworkAvailable) {
                     if (canStartAdsNow && !adManagerState.canRequestAds) {
@@ -570,7 +600,7 @@ class MainActivity : ComponentActivity() {
                                                     ),
                                                     ZeroXBottomNavItem(
                                                         route = Screen.CommandCenter.route,
-                                                        label = Screen.CommandCenter.title,
+                                                        label = "Command",
                                                         icon = Screen.CommandCenter.icon,
                                                         selectedIcon = Screen.CommandCenter.selectedIcon
                                                     )

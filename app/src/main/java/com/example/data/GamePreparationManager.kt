@@ -185,6 +185,9 @@ object GamePreparationManager {
     @VisibleForTesting
     internal var allowIntroInRobolectricForTesting: Boolean = false
 
+    internal fun shouldShowIntroInCurrentEnvironment(context: Context, isRobolectric: Boolean): Boolean =
+        (!isRobolectric || allowIntroInRobolectricForTesting) && shouldShowFirstTimeIntro(context)
+
     val developerOptionsGuidance: List<DeveloperOptionGuidanceItem> = listOf(
         DeveloperOptionGuidanceItem(
             title = "Window & Transition Animation Scale",
