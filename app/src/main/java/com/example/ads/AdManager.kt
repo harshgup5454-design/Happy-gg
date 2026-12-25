@@ -166,6 +166,8 @@ interface AdManager {
         errorMessage: String? = null,
         errorCode: Int? = null
     )
+
+    fun recordSuppressionReason(reason: String?) {}
 }
 
 open class DefaultAdManager(
@@ -308,16 +310,19 @@ open class DefaultAdManager(
 
     override fun initializeMobileAdsIfPermitted(context: Context) {
         if (!_adState.value.canRequestAds) return
-        ConsentManager.initializeMobileAdsInBackground(context.applicationContext) { initialized, readyCount, totalCount, sdkMsg ->
-            _adState.update {
-                it.copy(
-                    isSdkInitialized = initialized,
-                    readyAdaptersCount = readyCount,
-                    totalAdaptersCount = totalCount,
-                    sdkStatusMessage = sdkMsg
-                )
+        ConsentManager.initializeMobileAdsInBackground(
+            context = context.applicationContext,
+            onSdkInitialized = { initialized, readyCount, totalCount, sdkMsg ->
+                _adState.update {
+                    it.copy(
+                        isSdkInitialized = initialized,
+                        readyAdaptersCount = readyCount,
+                        totalAdaptersCount = totalCount,
+                        sdkStatusMessage = sdkMsg
+                    )
+                }
             }
-        }
+        )
     }
 
     override fun showPrivacyOptionsForm(activity: Activity, onDismissed: (String?) -> Unit) {
@@ -446,6 +451,13 @@ open class DefaultAdManager(
         }
     }
 
+    override fun recordSuppressionReason(reason: String?) {
+        _adState.update { current ->
+            if (current.lastSuppressionReason == reason) current
+            else current.copy(lastSuppressionReason = reason)
+        }
+    }
+
     fun updateStateForTesting(transform: (AdManagerState) -> AdManagerState) {
         _adState.update(transform)
     }
@@ -472,6 +484,7 @@ open class DefaultAdManager(
 
 internal object AdRetryPolicy {
     const val MAX_AUTO_RETRIES = 3
+    const val MIN_RECOVERY_RETRY_GAP_MS = 15_000L
     private val RETRY_DELAYS_MS = longArrayOf(
         30_000L,
         60_000L,
@@ -495,6 +508,61 @@ internal object AdRetryPolicy {
         if (!isRetryableErrorCode(errorCode)) return null
         if (consecutiveFailures <= 0 || consecutiveFailures > MAX_AUTO_RETRIES) return null
         return RETRY_DELAYS_MS[(consecutiveFailures - 1).coerceIn(0, RETRY_DELAYS_MS.lastIndex)]
+    }
+
+    fun shouldResetForRecoveryTrigger(
+        status: AdLoadStatus,
+        errorCode: Int?,
+        hasLiveLoadedAd: Boolean
+    ): Boolean {
+        if (hasLiveLoadedAd) return false
+        if (status != AdLoadStatus.NO_FILL && status != AdLoadStatus.FAILED) return false
+        return isRetryableErrorCode(errorCode)
+    }
+}
+
+/**
+ * Ensures each explicit ad request records at most one failure outcome (so a watchdog
+ * timeout and a late onAdFailedToLoad callback never double-count the same request)
+ * and prevents duplicate onAdLoaded increments for the same request token while still
+ * allowing later AdMob auto-refresh loads after a successful load.
+ */
+internal class AdRequestOutcomeTracker {
+    private var currentToken: Long = 0L
+    private var failureRecordedForToken: Long = -1L
+    private var loadedRecordedForToken: Long = -1L
+
+    fun beginRequest(): Long {
+        currentToken += 1L
+        return currentToken
+    }
+
+    fun currentToken(): Long = currentToken
+
+    fun tryRecordFailure(token: Long = currentToken): Boolean {
+        if (token <= 0L || token != currentToken) return false
+        if (failureRecordedForToken == token) return false
+        failureRecordedForToken = token
+        return true
+    }
+
+    fun tryRecordLoaded(token: Long = currentToken): Boolean {
+        if (token < currentToken) return false
+        if (token > 0L && loadedRecordedForToken == token && failureRecordedForToken != token) {
+            // Allow genuine subsequent auto-refresh loads after a prior successful load
+            currentToken += 1L
+            loadedRecordedForToken = currentToken
+            return true
+        }
+        if (token == currentToken && loadedRecordedForToken == token) return false
+        loadedRecordedForToken = token
+        return true
+    }
+
+    fun reset() {
+        currentToken = 0L
+        failureRecordedForToken = -1L
+        loadedRecordedForToken = -1L
     }
 }
 

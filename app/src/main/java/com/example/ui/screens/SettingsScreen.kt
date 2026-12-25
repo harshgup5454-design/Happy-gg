@@ -678,6 +678,14 @@ fun SettingsScreen(
                                 style = TelemetryMonoStyle.copy(fontSize = 9.5.sp),
                                 color = MetallicSilver
                             )
+                            if (!adState.lastSuppressionReason.isNullOrBlank()) {
+                                Text(
+                                    text = "Suppressed: ${adState.lastSuppressionReason}",
+                                    color = ZeroXAccentSoft,
+                                    fontSize = 9.5.sp,
+                                    lineHeight = 13.sp
+                                )
+                            }
                             if (!adState.lastAdError.isNullOrBlank() || adState.lastErrorCode != null) {
                                 Text(
                                     text = buildString {

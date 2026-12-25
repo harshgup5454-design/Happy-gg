@@ -187,9 +187,6 @@ fun DashboardScreen(
         isScanning = isScanning,
         thermalSeverity = protectionStatus.overallSeverity
     )
-    val shouldShowBannerAd = remember(adState, homeBannerVisibility) {
-        adManager.canDisplayAds(homeBannerVisibility)
-    }
 
     val dashboardListState = rememberLazyListState()
 
@@ -1381,13 +1378,11 @@ fun DashboardScreen(
                 item { Spacer(modifier = Modifier.height(6.dp)) }
             }
 
-            if (shouldShowBannerAd) {
-                ZeroXAdBannerDock(
-                    visibilityContext = homeBannerVisibility,
-                    adManager = adManager,
-                    testTagName = "dashboard_ad_banner_slot"
-                )
-            }
+            ZeroXAdBannerDock(
+                visibilityContext = homeBannerVisibility,
+                adManager = adManager,
+                testTagName = "dashboard_ad_banner_slot"
+            )
         }
     }
 

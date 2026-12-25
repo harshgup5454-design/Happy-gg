@@ -25,11 +25,19 @@ object ConsentManager {
 
     private const val TAG = "ZeroXAds"
     private const val CONSENT_IN_FLIGHT_TIMEOUT_MS = 30_000L
+    private const val INIT_IN_FLIGHT_TIMEOUT_MS = 30_000L
+    private val INIT_RETRY_BACKOFF_MS = longArrayOf(15_000L, 30_000L, 60_000L)
     private val isMobileAdsInitStarted = AtomicBoolean(false)
     private val isMobileAdsInitCompleted = AtomicBoolean(false)
     private val isConsentFlowInFlight = AtomicBoolean(false)
     @Volatile
     private var consentFlowStartedElapsedMs = 0L
+    @Volatile
+    private var initStartedElapsedMs = 0L
+    @Volatile
+    private var consecutiveInitFailures = 0
+    @Volatile
+    private var nextInitRetryAllowedElapsedMs = 0L
     @Volatile
     private var lastReadyAdapters = 0
     @Volatile
@@ -38,6 +46,17 @@ object ConsentManager {
     private var lastSdkStatusMessage = "AdMob SDK standby"
 
     private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    internal fun shouldRetryMobileAdsInit(
+        canRequestAds: Boolean,
+        isSdkInitialized: Boolean,
+        isInitInFlight: Boolean
+    ): Boolean = canRequestAds && !isSdkInitialized && !isInitInFlight
+
+    internal fun computeInitBackoffMs(failureCount: Int): Long {
+        if (failureCount <= 0) return 0L
+        return INIT_RETRY_BACKOFF_MS[(failureCount - 1).coerceIn(0, INIT_RETRY_BACKOFF_MS.lastIndex)]
+    }
 
     fun isPrivacyOptionsRequired(context: Context): Boolean {
         return try {
@@ -162,16 +181,30 @@ object ConsentManager {
 
     fun initializeMobileAdsInBackground(
         context: Context,
-        onSdkInitialized: (initialized: Boolean, readyCount: Int, totalCount: Int, sdkMessage: String) -> Unit
+        onSdkInitialized: (initialized: Boolean, readyCount: Int, totalCount: Int, sdkMessage: String) -> Unit,
+        forceRetry: Boolean = false
     ) {
         if (isMobileAdsInitCompleted.get()) {
             onSdkInitialized(true, lastReadyAdapters, lastTotalAdapters, lastSdkStatusMessage)
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        if (isMobileAdsInitStarted.get() && initStartedElapsedMs > 0L &&
+            now - initStartedElapsedMs >= INIT_IN_FLIGHT_TIMEOUT_MS
+        ) {
+            Log.w(TAG, "MobileAds init exceeded ${INIT_IN_FLIGHT_TIMEOUT_MS / 1000}s; resetting stale init lock")
+            isMobileAdsInitStarted.set(false)
+        }
+        if (!forceRetry && nextInitRetryAllowedElapsedMs > 0L && now < nextInitRetryAllowedElapsedMs) {
+            val remainingSec = ((nextInitRetryAllowedElapsedMs - now) / 1000L).coerceAtLeast(1L)
+            Log.w(TAG, "MobileAds init retry deferred (${remainingSec}s backoff remaining)")
             return
         }
         if (!isMobileAdsInitStarted.compareAndSet(false, true)) {
             Log.w(TAG, "MobileAds init already in progress; waiting for active callback")
             return
         }
+        initStartedElapsedMs = now
 
         val appContext = context.applicationContext
         initScope.launch {
@@ -191,6 +224,9 @@ object ConsentManager {
                     lastReadyAdapters = readyCount
                     lastTotalAdapters = totalCount
                     lastSdkStatusMessage = msg
+                    consecutiveInitFailures = 0
+                    nextInitRetryAllowedElapsedMs = 0L
+                    initStartedElapsedMs = 0L
                     isMobileAdsInitCompleted.set(true)
                     Log.w(TAG, msg)
                     onSdkInitialized(true, readyCount, totalCount, msg)
@@ -198,7 +234,11 @@ object ConsentManager {
             } catch (t: Throwable) {
                 isMobileAdsInitStarted.set(false)
                 isMobileAdsInitCompleted.set(false)
-                val msg = "AdMob SDK init failed: ${t.message ?: "unavailable"}"
+                initStartedElapsedMs = 0L
+                consecutiveInitFailures += 1
+                val backoffMs = computeInitBackoffMs(consecutiveInitFailures)
+                nextInitRetryAllowedElapsedMs = SystemClock.elapsedRealtime() + backoffMs
+                val msg = "AdMob SDK init failed (attempt $consecutiveInitFailures, retry in ${backoffMs / 1000}s): ${t.message ?: "unavailable"}"
                 lastSdkStatusMessage = msg
                 Log.e(TAG, msg, t)
                 onSdkInitialized(false, 0, 0, msg)
@@ -232,6 +272,9 @@ object ConsentManager {
         isMobileAdsInitCompleted.set(false)
         isConsentFlowInFlight.set(false)
         consentFlowStartedElapsedMs = 0L
+        initStartedElapsedMs = 0L
+        consecutiveInitFailures = 0
+        nextInitRetryAllowedElapsedMs = 0L
         lastReadyAdapters = 0
         lastTotalAdapters = 0
     }

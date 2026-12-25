@@ -895,4 +895,186 @@ class AdMobManagerTest {
         composeTestRule.waitForIdle()
         assertEquals(1, loadCallCount)
     }
+
+    @Test
+    fun testStartupAdActionRetriesSdkInitWhenConsentGrantedButSdkPending() {
+        assertEquals(
+            com.example.MainActivity.Companion.StartupAdAction.NONE,
+            com.example.MainActivity.resolveStartupAdAction(
+                eligibleForAds = false,
+                isNetworkAvailable = true,
+                canRequestAds = true,
+                isSdkInitialized = false
+            )
+        )
+        assertEquals(
+            com.example.MainActivity.StartupAdAction.NONE,
+            com.example.MainActivity.resolveStartupAdAction(
+                eligibleForAds = true,
+                isNetworkAvailable = false,
+                canRequestAds = true,
+                isSdkInitialized = false
+            )
+        )
+        assertEquals(
+            com.example.MainActivity.StartupAdAction.START_CONSENT_AND_SDK,
+            com.example.MainActivity.resolveStartupAdAction(
+                eligibleForAds = true,
+                isNetworkAvailable = true,
+                canRequestAds = false,
+                isSdkInitialized = false
+            )
+        )
+        assertEquals(
+            com.example.MainActivity.StartupAdAction.RETRY_SDK_INIT,
+            com.example.MainActivity.resolveStartupAdAction(
+                eligibleForAds = true,
+                isNetworkAvailable = true,
+                canRequestAds = true,
+                isSdkInitialized = false
+            )
+        )
+        assertEquals(
+            com.example.MainActivity.StartupAdAction.NONE,
+            com.example.MainActivity.resolveStartupAdAction(
+                eligibleForAds = true,
+                isNetworkAvailable = true,
+                canRequestAds = true,
+                isSdkInitialized = true
+            )
+        )
+    }
+
+    @Test
+    fun testConsentManagerInitBackoffAndRetryPredicate() {
+        assertTrue(ConsentManager.shouldRetryMobileAdsInit(canRequestAds = true, isSdkInitialized = false, isInitInFlight = false))
+        assertFalse(ConsentManager.shouldRetryMobileAdsInit(canRequestAds = false, isSdkInitialized = false, isInitInFlight = false))
+        assertFalse(ConsentManager.shouldRetryMobileAdsInit(canRequestAds = true, isSdkInitialized = true, isInitInFlight = false))
+        assertFalse(ConsentManager.shouldRetryMobileAdsInit(canRequestAds = true, isSdkInitialized = false, isInitInFlight = true))
+
+        assertEquals(0L, ConsentManager.computeInitBackoffMs(0))
+        assertEquals(15_000L, ConsentManager.computeInitBackoffMs(1))
+        assertEquals(30_000L, ConsentManager.computeInitBackoffMs(2))
+        assertEquals(60_000L, ConsentManager.computeInitBackoffMs(3))
+        assertEquals(60_000L, ConsentManager.computeInitBackoffMs(10))
+    }
+
+    @Test
+    fun testAdRequestOutcomeTrackerPreventsDoubleCountingFailuresAndAllowsAutoRefresh() {
+        val tracker = AdRequestOutcomeTracker()
+        val req1 = tracker.beginRequest()
+        // First failure (e.g., watchdog timeout) accepted; late callback rejected
+        assertTrue(tracker.tryRecordFailure(req1))
+        assertFalse(tracker.tryRecordFailure(req1))
+
+        // New retry request succeeds; duplicate onAdLoaded on same token ignored
+        val req2 = tracker.beginRequest()
+        assertFalse(tracker.tryRecordFailure(req1))
+        assertTrue(tracker.tryRecordLoaded(req2))
+        assertTrue(tracker.tryRecordLoaded(req2)) // genuine auto-refresh load after prior success advances token
+        val req3 = tracker.currentToken()
+        assertTrue(req3 > req2)
+    }
+
+    @Test
+    fun testRecoveryResetPolicyHandlesExhaustedRetriesAndNonRetryableErrors() {
+        assertTrue(
+            AdRetryPolicy.shouldResetForRecoveryTrigger(
+                status = AdLoadStatus.NO_FILL,
+                errorCode = com.google.android.gms.ads.AdRequest.ERROR_CODE_NO_FILL,
+                hasLiveLoadedAd = false
+            )
+        )
+        assertTrue(
+            AdRetryPolicy.shouldResetForRecoveryTrigger(
+                status = AdLoadStatus.FAILED,
+                errorCode = com.google.android.gms.ads.AdRequest.ERROR_CODE_NETWORK_ERROR,
+                hasLiveLoadedAd = false
+            )
+        )
+        assertFalse(
+            AdRetryPolicy.shouldResetForRecoveryTrigger(
+                status = AdLoadStatus.FAILED,
+                errorCode = com.google.android.gms.ads.AdRequest.ERROR_CODE_INVALID_REQUEST,
+                hasLiveLoadedAd = false
+            )
+        )
+        assertFalse(
+            AdRetryPolicy.shouldResetForRecoveryTrigger(
+                status = AdLoadStatus.FAILED,
+                errorCode = com.google.android.gms.ads.AdRequest.ERROR_CODE_APP_ID_MISSING,
+                hasLiveLoadedAd = false
+            )
+        )
+        assertFalse(
+            AdRetryPolicy.shouldResetForRecoveryTrigger(
+                status = AdLoadStatus.LOADED,
+                errorCode = null,
+                hasLiveLoadedAd = true
+            )
+        )
+    }
+
+    @Test
+    fun testBannerKeepsAdViewAliveAcrossTemporarySuppressionAndRecordsReason() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        @Suppress("DEPRECATION")
+        val netInfo = org.robolectric.shadows.ShadowNetworkInfo.newInstance(
+            android.net.NetworkInfo.DetailedState.CONNECTED,
+            ConnectivityManager.TYPE_WIFI,
+            0,
+            true,
+            android.net.NetworkInfo.State.CONNECTED
+        )
+        Shadows.shadowOf(cm).setActiveNetworkInfo(netInfo)
+        val caps = org.robolectric.shadows.ShadowNetworkCapabilities.newInstance()
+        Shadows.shadowOf(caps).addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        Shadows.shadowOf(cm).setNetworkCapabilities(cm.activeNetwork, caps)
+
+        val seenAdViews = mutableListOf<com.google.android.gms.ads.AdView>()
+        val manager = object : DefaultAdManager(isProEntitlementActive = { false }) {
+            override fun loadBannerAd(adView: com.google.android.gms.ads.AdView) {
+                seenAdViews.add(adView)
+                recordBannerStatus(AdScreenLocation.HOME_DASHBOARD, AdLoadStatus.LOADED)
+            }
+        }.apply {
+            updateStateForTesting { it.copy(canRequestAds = true, isNetworkAvailable = true, isSdkInitialized = true) }
+        }
+
+        val isScanningState = androidx.compose.runtime.mutableStateOf(false)
+        composeTestRule.setContent {
+            GameBoostTheme {
+                androidx.compose.foundation.layout.Column {
+                    com.example.ui.components.AdMobAdaptiveBannerSlot(
+                        visibilityContext = AdVisibilityContext(
+                            location = AdScreenLocation.HOME_DASHBOARD,
+                            isScanning = isScanningState.value
+                        ),
+                        adManager = manager,
+                        testTagName = "stable_banner_slot"
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(1, seenAdViews.size)
+        val initialView = seenAdViews.first()
+        composeTestRule.onNodeWithTag("stable_banner_slot").assertIsDisplayed()
+        assertNull(manager.adState.value.lastSuppressionReason)
+
+        // Temporary suppression hides banner and records reason without recreating AdView
+        isScanningState.value = true
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("stable_banner_slot").assertDoesNotExist()
+        assertEquals("SCANNING_ACTIVE", manager.adState.value.lastSuppressionReason)
+
+        // Clearing suppression restores the same loaded banner without sending a duplicate request
+        isScanningState.value = false
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("stable_banner_slot").assertIsDisplayed()
+        assertNull(manager.adState.value.lastSuppressionReason)
+        assertEquals(1, seenAdViews.size)
+        assertSame(initialView, seenAdViews.first())
+    }
 }

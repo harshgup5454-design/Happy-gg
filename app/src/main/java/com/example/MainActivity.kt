@@ -173,6 +173,24 @@ class MainActivity : ComponentActivity() {
                 !isGamingSessionActive &&
                 !isOverlayHudRunning &&
                 !isNoHudSessionActive
+
+        internal enum class StartupAdAction {
+            NONE,
+            START_CONSENT_AND_SDK,
+            RETRY_SDK_INIT
+        }
+
+        internal fun resolveStartupAdAction(
+            eligibleForAds: Boolean,
+            isNetworkAvailable: Boolean,
+            canRequestAds: Boolean,
+            isSdkInitialized: Boolean
+        ): StartupAdAction = when {
+            !eligibleForAds || !isNetworkAvailable -> StartupAdAction.NONE
+            !canRequestAds -> StartupAdAction.START_CONSENT_AND_SDK
+            !isSdkInitialized -> StartupAdAction.RETRY_SDK_INIT
+            else -> StartupAdAction.NONE
+        }
     }
 
     override fun onPause() {
@@ -297,9 +315,23 @@ class MainActivity : ComponentActivity() {
                                     isOverlayHudRunning = GamingOverlayService.isServiceRunning.value,
                                     isNoHudSessionActive = viewModel.isNoHudSessionActive.value
                                 )
-                                if (eligibleForAds && online && !GoogleAdMobManager.adState.value.canRequestAds) {
-                                    GoogleAdMobManager.startConsentAndSdkFlow(this@MainActivity)
-                                } else if (eligibleForAds && online && GoogleAdMobManager.adState.value.isSdkInitialized) {
+                                val resumeAdState = GoogleAdMobManager.adState.value
+                                val resumeAdAction = resolveStartupAdAction(
+                                    eligibleForAds = eligibleForAds,
+                                    isNetworkAvailable = online,
+                                    canRequestAds = resumeAdState.canRequestAds,
+                                    isSdkInitialized = resumeAdState.isSdkInitialized
+                                )
+                                when (resumeAdAction) {
+                                    StartupAdAction.START_CONSENT_AND_SDK -> {
+                                        GoogleAdMobManager.startConsentAndSdkFlow(this@MainActivity)
+                                    }
+                                    StartupAdAction.RETRY_SDK_INIT -> {
+                                        GoogleAdMobManager.initializeMobileAdsIfPermitted(applicationContext)
+                                    }
+                                    StartupAdAction.NONE -> Unit
+                                }
+                                if (eligibleForAds && online && resumeAdState.isSdkInitialized) {
                                     InterstitialAdManager.preloadIfEligible(
                                         context = applicationContext,
                                         eligibilityContext = InterstitialEligibilityContext(
@@ -405,10 +437,29 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                LaunchedEffect(canStartAdsNow, adManagerState.canRequestAds, adManagerState.isNetworkAvailable) {
-                    if (canStartAdsNow && !adManagerState.canRequestAds) {
-                        GoogleAdMobManager.refreshNetworkStatus(applicationContext)
-                        GoogleAdMobManager.startConsentAndSdkFlow(this@MainActivity)
+                LaunchedEffect(
+                    canStartAdsNow,
+                    adManagerState.canRequestAds,
+                    adManagerState.isSdkInitialized,
+                    adManagerState.isNetworkAvailable
+                ) {
+                    when (
+                        resolveStartupAdAction(
+                            eligibleForAds = canStartAdsNow,
+                            isNetworkAvailable = adManagerState.isNetworkAvailable,
+                            canRequestAds = adManagerState.canRequestAds,
+                            isSdkInitialized = adManagerState.isSdkInitialized
+                        )
+                    ) {
+                        StartupAdAction.START_CONSENT_AND_SDK -> {
+                            GoogleAdMobManager.refreshNetworkStatus(applicationContext)
+                            GoogleAdMobManager.startConsentAndSdkFlow(this@MainActivity)
+                        }
+                        StartupAdAction.RETRY_SDK_INIT -> {
+                            GoogleAdMobManager.refreshNetworkStatus(applicationContext)
+                            GoogleAdMobManager.initializeMobileAdsIfPermitted(applicationContext)
+                        }
+                        StartupAdAction.NONE -> Unit
                     }
                 }
 

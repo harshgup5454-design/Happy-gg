@@ -100,6 +100,7 @@ fun AdMobAdaptiveBannerSlot(
     adUnitId: String = AdMobConfig.currentBannerAdUnitId,
     adManager: AdManager = GoogleAdMobManager,
     testTagName: String = "admob_banner_slot",
+    onBannerVisibleChanged: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -117,12 +118,16 @@ fun AdMobAdaptiveBannerSlot(
     val canShow = suppressionReason == null
 
     LaunchedEffect(suppressionReason, visibilityContext.location) {
-        if (suppressionReason != null && !isInspectionMode) {
-            Log.w(ZEROX_ADS_TAG, "Banner suppressed: location=${visibilityContext.location}, reason=$suppressionReason")
+        if (!isInspectionMode) {
+            adManager.recordSuppressionReason(suppressionReason)
+            if (suppressionReason != null) {
+                Log.w(ZEROX_ADS_TAG, "Banner suppressed: location=${visibilityContext.location}, reason=$suppressionReason")
+            }
         }
     }
 
-    if (!canShow || isInspectionMode) {
+    if (isInspectionMode) {
+        LaunchedEffect(Unit) { onBannerVisibleChanged?.invoke(false) }
         return
     }
 
@@ -141,11 +146,16 @@ fun AdMobAdaptiveBannerSlot(
     var hasEverLoadedAd by remember(adUnitId, visibilityContext.location) {
         mutableStateOf(false)
     }
+    var lastRecoveryResetElapsedMs by remember(adUnitId, visibilityContext.location) {
+        mutableLongStateOf(0L)
+    }
     var activeAdView by remember(adUnitId) { mutableStateOf<AdView?>(null) }
     var isLifecycleStarted by remember(lifecycleOwner) {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
     }
     var previousNetworkAvailable by remember { mutableStateOf(adState.isNetworkAvailable) }
+    var previousCanShow by remember { mutableStateOf(canShow) }
+    val requestTracker = remember(adUnitId, visibilityContext.location) { AdRequestOutcomeTracker() }
     val destroyedBannerViews = remember {
         java.util.Collections.synchronizedSet(
             java.util.Collections.newSetFromMap(java.util.IdentityHashMap<AdView, Boolean>())
@@ -160,13 +170,67 @@ fun AdMobAdaptiveBannerSlot(
         )
     }
 
+    fun tryResetRetryForRecovery(triggerName: String, bypassCooldown: Boolean = false) {
+        val hasLiveLoadedAd = hasEverLoadedAd && localLoadStatus == AdLoadStatus.LOADED
+        if (!AdRetryPolicy.shouldResetForRecoveryTrigger(
+                status = localLoadStatus,
+                errorCode = lastErrorCode,
+                hasLiveLoadedAd = hasLiveLoadedAd
+            )
+        ) {
+            return
+        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!bypassCooldown && lastRecoveryResetElapsedMs > 0L &&
+            now - lastRecoveryResetElapsedMs < AdRetryPolicy.MIN_RECOVERY_RETRY_GAP_MS
+        ) {
+            return
+        }
+        lastRecoveryResetElapsedMs = now
+        Log.w(ZEROX_ADS_TAG, "Banner $triggerName retry reset: location=${visibilityContext.location}")
+        consecutiveFailures = 0
+        hasIssuedInitialLoad = false
+        localLoadStatus = AdLoadStatus.IDLE
+    }
+
     DisposableEffect(adUnitId) {
         onDispose {
+            onBannerVisibleChanged?.invoke(false)
             destroyBannerOnce(activeAdView)
         }
     }
 
-    DisposableEffect(lifecycleOwner, activeAdView) {
+    // Pause/resume existing AdView during temporary suppression; destroy only if consent is revoked
+    LaunchedEffect(canShow, adState.canRequestAds, activeAdView, isLifecycleStarted) {
+        val adView = activeAdView
+        if (!adState.canRequestAds) {
+            if (adView != null) {
+                destroyBannerOnce(adView)
+            }
+            hasEverLoadedAd = false
+            hasIssuedInitialLoad = false
+            consecutiveFailures = 0
+            lastErrorCode = null
+            requestTracker.reset()
+            localLoadStatus = AdLoadStatus.IDLE
+            previousCanShow = false
+            return@LaunchedEffect
+        }
+        if (adView != null && !destroyedBannerViews.contains(adView)) {
+            if (!canShow) {
+                try { adView.pause() } catch (_: Throwable) {}
+            } else if (isLifecycleStarted) {
+                try { adView.resume() } catch (_: Throwable) {}
+            }
+        }
+        val becameEligible = !previousCanShow && canShow
+        previousCanShow = canShow
+        if (becameEligible) {
+            tryResetRetryForRecovery("suppression cleared")
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, activeAdView, canShow) {
         val adView = activeAdView
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -175,18 +239,11 @@ fun AdMobAdaptiveBannerSlot(
                 }
                 Lifecycle.Event.ON_RESUME -> {
                     isLifecycleStarted = true
-                    if (adView != null && !destroyedBannerViews.contains(adView)) {
+                    if (canShow && adView != null && !destroyedBannerViews.contains(adView)) {
                         try { adView.resume() } catch (_: Throwable) {}
                     }
-                    if (!hasEverLoadedAd &&
-                        (localLoadStatus == AdLoadStatus.NO_FILL || localLoadStatus == AdLoadStatus.FAILED) &&
-                        consecutiveFailures > AdRetryPolicy.MAX_AUTO_RETRIES &&
-                        AdRetryPolicy.isRetryableErrorCode(lastErrorCode)
-                    ) {
-                        Log.w(ZEROX_ADS_TAG, "Banner ON_RESUME retry reset: location=${visibilityContext.location}")
-                        consecutiveFailures = 0
-                        hasIssuedInitialLoad = false
-                        localLoadStatus = AdLoadStatus.IDLE
+                    if (canShow) {
+                        tryResetRetryForRecovery("ON_RESUME")
                     }
                 }
                 Lifecycle.Event.ON_PAUSE -> {
@@ -215,14 +272,8 @@ fun AdMobAdaptiveBannerSlot(
     LaunchedEffect(adState.isNetworkAvailable) {
         val reconnected = !previousNetworkAvailable && adState.isNetworkAvailable
         previousNetworkAvailable = adState.isNetworkAvailable
-        if (reconnected && !hasEverLoadedAd &&
-            (localLoadStatus == AdLoadStatus.NO_FILL || localLoadStatus == AdLoadStatus.FAILED) &&
-            AdRetryPolicy.isRetryableErrorCode(lastErrorCode)
-        ) {
-            Log.w(ZEROX_ADS_TAG, "Banner network reconnected -> resetting retry: location=${visibilityContext.location}")
-            consecutiveFailures = 0
-            hasIssuedInitialLoad = false
-            localLoadStatus = AdLoadStatus.IDLE
+        if (reconnected) {
+            tryResetRetryForRecovery("network reconnect", bypassCooldown = true)
         }
     }
 
@@ -248,6 +299,7 @@ fun AdMobAdaptiveBannerSlot(
         if (!hasIssuedInitialLoad && localLoadStatus == AdLoadStatus.IDLE) {
             hasIssuedInitialLoad = true
             localLoadStatus = AdLoadStatus.LOADING
+            requestTracker.beginRequest()
             Log.w(ZEROX_ADS_TAG, "Banner request start: location=${visibilityContext.location}, unit=$adUnitId, testMode=${AdMobConfig.IS_TEST_MODE}")
             adManager.recordBannerStatus(
                 location = visibilityContext.location,
@@ -259,6 +311,9 @@ fun AdMobAdaptiveBannerSlot(
                 postLoadState.lastBannerLocation == visibilityContext.location &&
                 postLoadState.lastBannerStatus != AdLoadStatus.LOADING
             ) {
+                if (postLoadState.lastBannerStatus == AdLoadStatus.LOADED) {
+                    hasEverLoadedAd = true
+                }
                 localLoadStatus = postLoadState.lastBannerStatus
             }
             return@LaunchedEffect
@@ -289,6 +344,7 @@ fun AdMobAdaptiveBannerSlot(
             !destroyedBannerViews.contains(viewToReload)
         ) {
             localLoadStatus = AdLoadStatus.LOADING
+            requestTracker.beginRequest()
             Log.w(ZEROX_ADS_TAG, "Banner retry #$consecutiveFailures: location=${visibilityContext.location}, unit=$adUnitId")
             adManager.recordBannerStatus(
                 location = visibilityContext.location,
@@ -300,20 +356,26 @@ fun AdMobAdaptiveBannerSlot(
                 postLoadState.lastBannerLocation == visibilityContext.location &&
                 postLoadState.lastBannerStatus != AdLoadStatus.LOADING
             ) {
+                if (postLoadState.lastBannerStatus == AdLoadStatus.LOADED) {
+                    hasEverLoadedAd = true
+                }
                 localLoadStatus = postLoadState.lastBannerStatus
             }
         }
     }
 
-    LaunchedEffect(localLoadStatus, activeAdView, isLifecycleStarted) {
-        if (localLoadStatus != AdLoadStatus.LOADING || activeAdView == null || !isLifecycleStarted) {
+    LaunchedEffect(localLoadStatus, activeAdView, isLifecycleStarted, canShow) {
+        if (!canShow || localLoadStatus != AdLoadStatus.LOADING || activeAdView == null || !isLifecycleStarted) {
             return@LaunchedEffect
         }
+        val watchedToken = requestTracker.currentToken()
         delay(AD_LOAD_TIMEOUT_MS)
-        if (localLoadStatus == AdLoadStatus.LOADING) {
+        if (localLoadStatus == AdLoadStatus.LOADING && requestTracker.tryRecordFailure(watchedToken)) {
             val timeoutMsg = "Banner load callback timed out after ${AD_LOAD_TIMEOUT_MS / 1000}s"
             Log.e(ZEROX_ADS_TAG, "$timeoutMsg: location=${visibilityContext.location}, unit=$adUnitId")
-            localLoadStatus = AdLoadStatus.FAILED
+            if (!hasEverLoadedAd) {
+                localLoadStatus = AdLoadStatus.FAILED
+            }
             lastErrorCode = -2
             consecutiveFailures += 1
             adManager.recordBannerStatus(
@@ -325,13 +387,24 @@ fun AdMobAdaptiveBannerSlot(
         }
     }
 
-    val isBannerVisible = localLoadStatus == AdLoadStatus.LOADED
-    // Keep AdView measured & VISIBLE while IDLE/LOADING so AdMob WebView/ActiveView
-    // never sees a 0px-high INVISIBLE container during load or retry. Only collapse to 0px
-    // when a load explicitly finishes with NO_FILL or FAILED and no ad is currently displayed.
-    val shouldOccupyAdSlotHeight = isBannerVisible ||
-        localLoadStatus == AdLoadStatus.IDLE ||
-        localLoadStatus == AdLoadStatus.LOADING
+    val isBannerVisible = canShow && localLoadStatus == AdLoadStatus.LOADED
+    // Keep AdView measured & VISIBLE while eligible and IDLE/LOADING so AdMob WebView/ActiveView
+    // never sees a 0px-high INVISIBLE container during load or retry. Collapse to 0px while
+    // suppressed or when an explicit initial load finishes with NO_FILL/FAILED.
+    val shouldOccupyAdSlotHeight = canShow && (
+        isBannerVisible ||
+            localLoadStatus == AdLoadStatus.IDLE ||
+            localLoadStatus == AdLoadStatus.LOADING
+        )
+
+    LaunchedEffect(isBannerVisible) {
+        onBannerVisibleChanged?.invoke(isBannerVisible)
+    }
+
+    // Never instantiate an AdView before UMP consent allows requesting ads
+    if (!adState.canRequestAds) {
+        return
+    }
 
     Box(
         modifier = (if (isBannerVisible) {
@@ -360,7 +433,7 @@ fun AdMobAdaptiveBannerSlot(
                 }
             } else {
                 layout(placeable.width, 0) {
-                    // Collapsed to 0px on explicit NO_FILL/FAILED with no loaded ad
+                    // Collapsed to 0px while suppressed or on explicit NO_FILL/FAILED with no loaded ad
                     placeable.placeRelative(0, 0)
                 }
             }
@@ -434,20 +507,29 @@ fun AdMobAdaptiveBannerSlot(
                                     adListener = object : AdListener() {
                                         override fun onAdLoaded() {
                                             if (destroyedBannerViews.contains(this@apply)) return
+                                            val token = requestTracker.currentToken()
+                                            val shouldCountLoaded = requestTracker.tryRecordLoaded(token)
                                             val respId = try { this@apply.responseInfo?.responseId } catch (_: Throwable) { null }
-                                            Log.w(ZEROX_ADS_TAG, "Banner LOADED: location=${visibilityContext.location}, unit=$adUnitId, widthDp=$adaptiveWidthDp, responseId=$respId")
+                                            Log.w(ZEROX_ADS_TAG, "Banner LOADED: location=${visibilityContext.location}, unit=$adUnitId, widthDp=$adaptiveWidthDp, responseId=$respId, counted=$shouldCountLoaded")
                                             hasEverLoadedAd = true
                                             localLoadStatus = AdLoadStatus.LOADED
                                             lastErrorCode = null
                                             consecutiveFailures = 0
-                                            adManager.recordBannerStatus(
-                                                location = visibilityContext.location,
-                                                status = AdLoadStatus.LOADED
-                                            )
+                                            if (shouldCountLoaded) {
+                                                adManager.recordBannerStatus(
+                                                    location = visibilityContext.location,
+                                                    status = AdLoadStatus.LOADED
+                                                )
+                                            }
                                         }
 
                                         override fun onAdFailedToLoad(adError: LoadAdError) {
                                             if (destroyedBannerViews.contains(this@apply)) return
+                                            val isLiveRefreshFailure = hasEverLoadedAd && localLoadStatus == AdLoadStatus.LOADED
+                                            if (!isLiveRefreshFailure && !requestTracker.tryRecordFailure(requestTracker.currentToken())) {
+                                                Log.w(ZEROX_ADS_TAG, "Banner duplicate failure ignored after timeout/prior failure: location=${visibilityContext.location}, code=${adError.code}")
+                                                return
+                                            }
                                             val (classifiedStatus, errStr) = classifyAdError(
                                                 adError.code,
                                                 adError.message,
@@ -540,21 +622,26 @@ fun ZeroXAdBannerDock(
     testTagName: String = "admob_banner_dock",
     modifier: Modifier = Modifier
 ) {
+    var isSlotVisible by remember { mutableStateOf(false) }
+
     Surface(
-        color = Color(0xFF050811),
+        color = if (isSlotVisible) Color(0xFF050811) else Color.Transparent,
         modifier = modifier
             .fillMaxWidth()
             .clipToBounds()
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            HorizontalDivider(
-                thickness = 1.dp,
-                color = SurfaceTitaniumBorder.copy(alpha = 0.72f)
-            )
+            if (isSlotVisible) {
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = SurfaceTitaniumBorder.copy(alpha = 0.72f)
+                )
+            }
             AdMobAdaptiveBannerSlot(
                 visibilityContext = visibilityContext,
                 adManager = adManager,
                 testTagName = testTagName,
+                onBannerVisibleChanged = { visible -> isSlotVisible = visible },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -591,7 +678,8 @@ fun AdMobNativeSponsoredCard(
     val canShow = suppressionReason == null
 
     LaunchedEffect(suppressionReason) {
-        if (suppressionReason != null && !isInspectionMode) {
+        if (!isInspectionMode && suppressionReason != null) {
+            adManager.recordSuppressionReason(suppressionReason)
             Log.w(ZEROX_ADS_TAG, "Native ad suppressed: reason=$suppressionReason")
         }
     }
@@ -609,6 +697,7 @@ fun AdMobNativeSponsoredCard(
     var isLifecycleStarted by remember(lifecycleOwner) {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
     }
+    val nativeRequestTracker = remember(adUnitId) { AdRequestOutcomeTracker() }
 
     val isDisposed = remember(adUnitId) { AtomicBoolean(false) }
     DisposableEffect(adUnitId) {
@@ -627,9 +716,11 @@ fun AdMobNativeSponsoredCard(
                 Lifecycle.Event.ON_START -> isLifecycleStarted = true
                 Lifecycle.Event.ON_RESUME -> {
                     isLifecycleStarted = true
-                    if ((nativeStatus == AdLoadStatus.NO_FILL || nativeStatus == AdLoadStatus.FAILED) &&
-                        consecutiveFailures > AdRetryPolicy.MAX_AUTO_RETRIES &&
-                        AdRetryPolicy.isRetryableErrorCode(lastErrorCode)
+                    if (AdRetryPolicy.shouldResetForRecoveryTrigger(
+                            status = nativeStatus,
+                            errorCode = lastErrorCode,
+                            hasLiveLoadedAd = loadedNativeAd != null && nativeStatus == AdLoadStatus.LOADED
+                        )
                     ) {
                         Log.w(ZEROX_ADS_TAG, "Native ad ON_RESUME retry reset: unit=$adUnitId")
                         consecutiveFailures = 0
@@ -669,6 +760,7 @@ fun AdMobNativeSponsoredCard(
 
         try {
             nativeStatus = AdLoadStatus.LOADING
+            val requestToken = nativeRequestTracker.beginRequest()
             Log.w(ZEROX_ADS_TAG, "Native ad request start: unit=$adUnitId, testMode=${AdMobConfig.IS_TEST_MODE}")
             adManager.recordNativeStatus(AdLoadStatus.LOADING)
             val adLoader = AdLoader.Builder(context, adUnitId)
@@ -679,16 +771,23 @@ fun AdMobNativeSponsoredCard(
                         incomingAd = nativeAd,
                         destroyAd = { it.destroy() }
                     ) ?: return@forNativeAd
+                    val shouldCountLoaded = nativeRequestTracker.tryRecordLoaded(requestToken)
                     loadedNativeAd = accepted
                     nativeStatus = AdLoadStatus.LOADED
                     lastErrorCode = null
                     consecutiveFailures = 0
-                    Log.w(ZEROX_ADS_TAG, "Native ad LOADED: unit=$adUnitId")
-                    adManager.recordNativeStatus(AdLoadStatus.LOADED)
+                    Log.w(ZEROX_ADS_TAG, "Native ad LOADED: unit=$adUnitId, counted=$shouldCountLoaded")
+                    if (shouldCountLoaded) {
+                        adManager.recordNativeStatus(AdLoadStatus.LOADED)
+                    }
                 }
                 .withAdListener(object : AdListener() {
                     override fun onAdFailedToLoad(adError: LoadAdError) {
                         if (isDisposed.get()) return
+                        if (!nativeRequestTracker.tryRecordFailure(requestToken)) {
+                            Log.w(ZEROX_ADS_TAG, "Native ad duplicate failure ignored: unit=$adUnitId, code=${adError.code}")
+                            return
+                        }
                         val (classifiedStatus, msg) = classifyAdError(
                             adError.code,
                             adError.message,
@@ -776,8 +875,9 @@ fun AdMobNativeSponsoredCard(
         if (nativeStatus != AdLoadStatus.LOADING || !isLifecycleStarted || isDisposed.get()) {
             return@LaunchedEffect
         }
+        val watchedToken = nativeRequestTracker.currentToken()
         delay(AD_LOAD_TIMEOUT_MS)
-        if (nativeStatus == AdLoadStatus.LOADING && !isDisposed.get()) {
+        if (nativeStatus == AdLoadStatus.LOADING && !isDisposed.get() && nativeRequestTracker.tryRecordFailure(watchedToken)) {
             val timeoutMsg = "Native ad load callback timed out after ${AD_LOAD_TIMEOUT_MS / 1000}s"
             Log.e(ZEROX_ADS_TAG, "$timeoutMsg: unit=$adUnitId")
             nativeStatus = AdLoadStatus.FAILED
