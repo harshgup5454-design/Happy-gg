@@ -57,30 +57,17 @@ jobs:
         run: |
           set -euo pipefail
           APK_NAME="ZeroX-Boost.apk"
-          ALIGNED_APK="ZeroX-Boost-aligned.apk"
           gradle :app:lintVitalRelease :app:assembleRelease --no-daemon
           BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
           if [ -z "$BUILD_TOOLS_DIR" ] || [ ! -x "$BUILD_TOOLS_DIR/apksigner" ] || [ ! -x "$BUILD_TOOLS_DIR/zipalign" ] || [ ! -x "$BUILD_TOOLS_DIR/aapt2" ]; then
             echo "::error::Android build-tools (apksigner/zipalign/aapt2) not found."
             exit 1
           fi
-          rm -f "$ALIGNED_APK" "$APK_NAME"
-          "$BUILD_TOOLS_DIR/zipalign" -f -P 16 4 app/build/outputs/apk/release/app-release.apk "$ALIGNED_APK"
-          "$BUILD_TOOLS_DIR/apksigner" sign \
-            --ks "$KEYSTORE_PATH" \
-            --ks-key-alias upload \
-            --ks-pass "env:STORE_PASSWORD" \
-            --key-pass "env:KEY_PASSWORD" \
-            --min-sdk-version 24 \
-            --v1-signing-enabled true \
-            --v2-signing-enabled true \
-            --v3-signing-enabled false \
-            --out "$APK_NAME" \
-            "$ALIGNED_APK"
-          rm -f "$ALIGNED_APK"
+          rm -f "$APK_NAME"
+          cp app/build/outputs/apk/release/app-release.apk "$APK_NAME"
           "$BUILD_TOOLS_DIR/zipalign" -c -P 16 4 "$APK_NAME"
-          "$BUILD_TOOLS_DIR/apksigner" verify --min-sdk-version 24 --verbose --print-certs "$APK_NAME"
-          "$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_NAME" | grep -E "^(package:|sdkVersion:|minSdkVersion:|targetSdkVersion:|application:|native-code:)"
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK_NAME" | tee apk-verify.txt
+          "$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_NAME" | grep -E "^(package:|sdkVersion:|minSdkVersion:|targetSdkVersion:|application:|native-code:)" | tee apk-badging.txt
           ls -lh "$APK_NAME"
           sha256sum "$APK_NAME" | tee apk-sha256.txt
 
@@ -102,11 +89,15 @@ jobs:
           TAG="latest"
           APK_NAME="ZeroX-Boost.apk"
           SHA=$(cat apk-sha256.txt)
+          CERT_SHA=$(grep -m1 "SHA-256 digest:" apk-verify.txt || true)
+          PKG_INFO=$(grep -m1 "^package:" apk-badging.txt || true)
           cat > release-notes.md <<EOF
-          Official Signed ZeroX Boost Release APK (V1 + V2 signed, 16KB page aligned & verified).
-          If Android shows "App not installed" or a package conflict, uninstall any older version of ZeroX Boost first from **Settings -> Apps -> ZeroX Boost -> Uninstall**, then install \`$APK_NAME\`.
+          Official Signed ZeroX Boost Release APK (built, aligned, and signed by Gradle & verified with zipalign + apksigner + aapt2).
+          If Android shows "App not installed" or "package appears to be invalid", **uninstall any older version of ZeroX Boost first** from **Settings -> Apps -> ZeroX Boost -> Uninstall**, then install \`$APK_NAME\`.
 
-          SHA-256: \`$SHA\`
+          - $PKG_INFO
+          - $CERT_SHA
+          - File SHA-256: \`$SHA\`
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APK_NAME" --clobber

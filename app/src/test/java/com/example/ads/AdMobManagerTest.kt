@@ -908,7 +908,7 @@ class AdMobManagerTest {
             )
         )
         assertEquals(
-            com.example.MainActivity.StartupAdAction.NONE,
+            com.example.MainActivity.Companion.StartupAdAction.NONE,
             com.example.MainActivity.resolveStartupAdAction(
                 eligibleForAds = true,
                 isNetworkAvailable = false,
@@ -917,7 +917,7 @@ class AdMobManagerTest {
             )
         )
         assertEquals(
-            com.example.MainActivity.StartupAdAction.START_CONSENT_AND_SDK,
+            com.example.MainActivity.Companion.StartupAdAction.START_CONSENT_AND_SDK,
             com.example.MainActivity.resolveStartupAdAction(
                 eligibleForAds = true,
                 isNetworkAvailable = true,
@@ -926,7 +926,7 @@ class AdMobManagerTest {
             )
         )
         assertEquals(
-            com.example.MainActivity.StartupAdAction.RETRY_SDK_INIT,
+            com.example.MainActivity.Companion.StartupAdAction.RETRY_SDK_INIT,
             com.example.MainActivity.resolveStartupAdAction(
                 eligibleForAds = true,
                 isNetworkAvailable = true,
@@ -935,7 +935,7 @@ class AdMobManagerTest {
             )
         )
         assertEquals(
-            com.example.MainActivity.StartupAdAction.NONE,
+            com.example.MainActivity.Companion.StartupAdAction.NONE,
             com.example.MainActivity.resolveStartupAdAction(
                 eligibleForAds = true,
                 isNetworkAvailable = true,
@@ -1076,5 +1076,327 @@ class AdMobManagerTest {
         assertNull(manager.adState.value.lastSuppressionReason)
         assertEquals(1, seenAdViews.size)
         assertSame(initialView, seenAdViews.first())
+    }
+
+    @Test
+    fun testConsentManagerAdapterInitializationSemanticsAllowsLoadsWhenZeroAdaptersReady() {
+        val coreOnlyEval = ConsentManager.evaluateSdkInitializationStatus(
+            adapterStates = emptyList(),
+            isTestMode = false
+        )
+        assertTrue(coreOnlyEval.isSdkInitialized)
+        assertEquals(AdSdkInitStatus.INITIALIZED, coreOnlyEval.sdkInitStatus)
+        assertTrue(coreOnlyEval.message.contains("Core SDK"))
+        assertFalse(coreOnlyEval.allowExplicitAdapterRequery)
+
+        val zeroReadyEval = ConsentManager.evaluateSdkInitializationStatus(
+            adapterStates = listOf(
+                com.google.android.gms.ads.initialization.AdapterStatus.State.NOT_READY to "Adapter timed out"
+            ),
+            isTestMode = false
+        )
+        assertTrue(zeroReadyEval.isSdkInitialized)
+        assertEquals(AdSdkInitStatus.INITIALIZED, zeroReadyEval.sdkInitStatus)
+        assertEquals(0, zeroReadyEval.readyAdaptersCount)
+        assertEquals(1, zeroReadyEval.totalAdaptersCount)
+        assertTrue(zeroReadyEval.allowExplicitAdapterRequery)
+        assertTrue(zeroReadyEval.message.contains("0/1"))
+        assertTrue(zeroReadyEval.message.contains("Adapter timed out"))
+
+        val readyEval = ConsentManager.evaluateSdkInitializationStatus(
+            adapterStates = listOf(
+                com.google.android.gms.ads.initialization.AdapterStatus.State.READY to "Initialized"
+            ),
+            isTestMode = true
+        )
+        assertTrue(readyEval.isSdkInitialized)
+        assertEquals(AdSdkInitStatus.INITIALIZED, readyEval.sdkInitStatus)
+        assertEquals(1, readyEval.readyAdaptersCount)
+        assertEquals(1, readyEval.totalAdaptersCount)
+        assertFalse(readyEval.allowExplicitAdapterRequery)
+        assertTrue(readyEval.message.contains("Ready (1/1 adapters"))
+    }
+
+    @Test
+    fun testManualRefreshAndNetworkReconnectIncrementRecoveryEpochWithoutErasingConsent() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val activity = org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).setup().get()
+
+        val manager = DefaultAdManager(isProEntitlementActive = { false }).apply {
+            updateStateForTesting {
+                it.copy(
+                    canRequestAds = true,
+                    consentStatus = AdConsentStatus.GRANTED,
+                    isNetworkAvailable = false,
+                    isSdkInitialized = false
+                )
+            }
+        }
+        val initialEpoch = manager.adState.value.recoveryEpoch
+
+        // Network transitions Offline -> Online -> recoveryEpoch advances and consent stays granted
+        @Suppress("DEPRECATION")
+        val netInfo = org.robolectric.shadows.ShadowNetworkInfo.newInstance(
+            android.net.NetworkInfo.DetailedState.CONNECTED,
+            ConnectivityManager.TYPE_WIFI,
+            0,
+            true,
+            android.net.NetworkInfo.State.CONNECTED
+        )
+        Shadows.shadowOf(cm).setActiveNetworkInfo(netInfo)
+        val caps = org.robolectric.shadows.ShadowNetworkCapabilities.newInstance()
+        Shadows.shadowOf(caps).addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        Shadows.shadowOf(cm).setNetworkCapabilities(cm.activeNetwork, caps)
+
+        assertTrue(manager.refreshNetworkStatus(context))
+        assertEquals(initialEpoch + 1, manager.adState.value.recoveryEpoch)
+        assertTrue(manager.adState.value.canRequestAds)
+        assertEquals(AdConsentStatus.GRANTED, manager.adState.value.consentStatus)
+
+        // Manual Refresh Ad Status advances recoveryEpoch without wiping consent
+        manager.retryConsentAndSdkFlow(activity)
+        assertEquals(initialEpoch + 2, manager.adState.value.recoveryEpoch)
+        assertTrue(manager.adState.value.canRequestAds)
+        assertEquals(AdConsentStatus.GRANTED, manager.adState.value.consentStatus)
+    }
+
+    @Test
+    fun testSecondaryScreenTemporarySuppressionPreservesAdViewAndRecordsPlacementDiagnostics() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        @Suppress("DEPRECATION")
+        val netInfo = org.robolectric.shadows.ShadowNetworkInfo.newInstance(
+            android.net.NetworkInfo.DetailedState.CONNECTED,
+            ConnectivityManager.TYPE_WIFI,
+            0,
+            true,
+            android.net.NetworkInfo.State.CONNECTED
+        )
+        Shadows.shadowOf(cm).setActiveNetworkInfo(netInfo)
+        val caps = org.robolectric.shadows.ShadowNetworkCapabilities.newInstance()
+        Shadows.shadowOf(caps).addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        Shadows.shadowOf(cm).setNetworkCapabilities(cm.activeNetwork, caps)
+
+        val seenAdViews = mutableListOf<com.google.android.gms.ads.AdView>()
+        val manager = object : DefaultAdManager(isProEntitlementActive = { false }) {
+            override fun loadBannerAd(adView: com.google.android.gms.ads.AdView) {
+                seenAdViews.add(adView)
+                recordBannerStatus(AdScreenLocation.TOOLS_HUB, AdLoadStatus.LOADED)
+            }
+        }.apply {
+            updateStateForTesting { it.copy(canRequestAds = true, isNetworkAvailable = true, isSdkInitialized = true) }
+        }
+
+        val gamingActive = androidx.compose.runtime.mutableStateOf(false)
+        composeTestRule.setContent {
+            GameBoostTheme {
+                ToolsHubScreen(
+                    isPremium = false,
+                    isGamingSessionActive = gamingActive.value,
+                    adManager = manager,
+                    onNavigateToScan = {},
+                    onNavigateToNetwork = {},
+                    onNavigateToAim = {},
+                    onNavigateToLab = {},
+                    onNavigateToDeviceControl = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("tools_hub_ad_banner_slot").assertIsDisplayed()
+        assertEquals(1, seenAdViews.size)
+        val firstView = seenAdViews.first()
+        assertEquals(AdLoadStatus.LOADED, manager.adState.value.diagnosticsFor(AdScreenLocation.TOOLS_HUB).status)
+        assertNull(manager.adState.value.diagnosticsFor(AdScreenLocation.TOOLS_HUB).suppressionReason)
+
+        // Temporary suppression hides slot and records placement reason without destroying the AdView
+        gamingActive.value = true
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("tools_hub_ad_banner_slot").assertDoesNotExist()
+        assertEquals(
+            "GAMING_SESSION_ACTIVE",
+            manager.adState.value.diagnosticsFor(AdScreenLocation.TOOLS_HUB).suppressionReason
+        )
+
+        // Clearing suppression restores the exact same AdView with no extra request
+        gamingActive.value = false
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("tools_hub_ad_banner_slot").assertIsDisplayed()
+        assertNull(manager.adState.value.diagnosticsFor(AdScreenLocation.TOOLS_HUB).suppressionReason)
+        assertEquals(1, seenAdViews.size)
+        assertSame(firstView, seenAdViews.first())
+    }
+
+    @Test
+    fun testNativeAdDisposalGuardAndTemporarySuppressionDiagnostics() {
+        val disposedFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+        val destroyed = mutableListOf<String>()
+
+        val firstAccepted = com.example.ui.components.resolveLoadedNativeAdForState(
+            isDisposed = disposedFlag,
+            currentAd = null,
+            incomingAd = "native_1",
+            destroyAd = { destroyed.add(it) }
+        )
+        assertEquals("native_1", firstAccepted)
+        assertTrue(destroyed.isEmpty())
+
+        val replaced = com.example.ui.components.resolveLoadedNativeAdForState(
+            isDisposed = disposedFlag,
+            currentAd = firstAccepted,
+            incomingAd = "native_2",
+            destroyAd = { destroyed.add(it) }
+        )
+        assertEquals("native_2", replaced)
+        assertEquals(listOf("native_1"), destroyed)
+
+        disposedFlag.set(true)
+        val afterDispose = com.example.ui.components.resolveLoadedNativeAdForState(
+            isDisposed = disposedFlag,
+            currentAd = null,
+            incomingAd = "native_late",
+            destroyAd = { destroyed.add(it) }
+        )
+        assertNull(afterDispose)
+        assertEquals(listOf("native_1", "native_late"), destroyed)
+
+        // NativeAd temporary suppression records suppression on REPORTS_NATIVE_SPONSORED cleanly
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        @Suppress("DEPRECATION")
+        val netInfo = org.robolectric.shadows.ShadowNetworkInfo.newInstance(
+            android.net.NetworkInfo.DetailedState.CONNECTED,
+            ConnectivityManager.TYPE_WIFI,
+            0,
+            true,
+            android.net.NetworkInfo.State.CONNECTED
+        )
+        Shadows.shadowOf(cm).setActiveNetworkInfo(netInfo)
+        val caps = org.robolectric.shadows.ShadowNetworkCapabilities.newInstance()
+        Shadows.shadowOf(caps).addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        Shadows.shadowOf(cm).setNetworkCapabilities(cm.activeNetwork, caps)
+
+        val manager = DefaultAdManager(isProEntitlementActive = { false }).apply {
+            updateStateForTesting { it.copy(canRequestAds = true, isNetworkAvailable = true, isSdkInitialized = true) }
+        }
+        val dialogVisible = androidx.compose.runtime.mutableStateOf(true)
+        composeTestRule.setContent {
+            GameBoostTheme {
+                com.example.ui.components.AdMobNativeSponsoredCard(
+                    visibilityContext = AdVisibilityContext(
+                        location = AdScreenLocation.REPORTS_NATIVE_SPONSORED,
+                        hasWarningOrErrorDialog = dialogVisible.value
+                    ),
+                    adManager = manager
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(
+            "WARNING_OR_ERROR_DIALOG",
+            manager.adState.value.diagnosticsFor(AdScreenLocation.REPORTS_NATIVE_SPONSORED).suppressionReason
+        )
+        dialogVisible.value = false
+        composeTestRule.waitForIdle()
+        assertNull(manager.adState.value.diagnosticsFor(AdScreenLocation.REPORTS_NATIVE_SPONSORED).suppressionReason)
+    }
+
+    @Test
+    fun testBackgroundRefreshFailurePreservesLoadedBannerAndDeduplicatesSameCycleErrors() {
+        val tracker = AdRequestOutcomeTracker()
+        // Auto-refresh failure cannot fire before an ad has ever loaded
+        assertFalse(tracker.tryRecordAutoRefreshFailure(elapsedRealtimeMs = 10_000L))
+
+        val req1 = tracker.beginRequest()
+        assertTrue(tracker.tryRecordLoaded(req1))
+
+        // First refresh failure accepted; duplicate callback in same cycle (< 2s) rejected
+        assertTrue(tracker.tryRecordAutoRefreshFailure(elapsedRealtimeMs = 50_000L))
+        assertFalse(tracker.tryRecordAutoRefreshFailure(elapsedRealtimeMs = 50_500L))
+        // Later refresh cycle failure (>= 2s) accepted cleanly
+        assertTrue(tracker.tryRecordAutoRefreshFailure(elapsedRealtimeMs = 52_500L))
+
+        val manager = DefaultAdManager(isProEntitlementActive = { false })
+        manager.recordBannerStatus(AdScreenLocation.HOME_DASHBOARD, AdLoadStatus.LOADING)
+        manager.recordBannerStatus(AdScreenLocation.HOME_DASHBOARD, AdLoadStatus.LOADED)
+
+        manager.recordBannerRefreshOutcome(
+            location = AdScreenLocation.HOME_DASHBOARD,
+            isSuccess = false,
+            errorMessage = "Code 3 (NO_FILL): Live inventory no fill (com.google.android.gms.ads)",
+            errorCode = com.google.android.gms.ads.AdRequest.ERROR_CODE_NO_FILL
+        )
+        val afterFailDiag = manager.adState.value.diagnosticsFor(AdScreenLocation.HOME_DASHBOARD)
+        assertEquals(AdLoadStatus.LOADED, manager.adState.value.homeBannerStatus)
+        assertEquals(AdLoadStatus.LOADED, afterFailDiag.status)
+        assertEquals(2, afterFailDiag.requestsCount)
+        assertEquals(1, afterFailDiag.loadedCount)
+        assertEquals(1, afterFailDiag.noFillCount)
+        assertEquals(1, afterFailDiag.refreshFailedCount)
+        assertEquals(3, afterFailDiag.lastErrorCode)
+        assertTrue(AdRetryPolicy.shouldResetForRecoveryTrigger(AdLoadStatus.LOADED, 3, hasLiveLoadedAd = true, hasBackgroundRefreshFailure = true))
+
+        manager.recordBannerRefreshOutcome(
+            location = AdScreenLocation.HOME_DASHBOARD,
+            isSuccess = true
+        )
+        val afterRecoveryDiag = manager.adState.value.diagnosticsFor(AdScreenLocation.HOME_DASHBOARD)
+        assertEquals(AdLoadStatus.LOADED, afterRecoveryDiag.status)
+        assertEquals(3, afterRecoveryDiag.requestsCount)
+        assertEquals(2, afterRecoveryDiag.loadedCount)
+        assertNull(afterRecoveryDiag.lastErrorCode)
+        assertNull(afterRecoveryDiag.lastErrorMessage)
+    }
+
+    @Test
+    fun testSettingsDiagnosticsSeparatesHomeReportsNativeAndOtherPlacements() {
+        val manager = DefaultAdManager(isProEntitlementActive = { false }).apply {
+            updateStateForTesting {
+                it.copy(
+                    isSdkInitialized = true,
+                    sdkInitStatus = AdSdkInitStatus.INITIALIZED,
+                    readyAdaptersCount = 0,
+                    totalAdaptersCount = 1,
+                    canRequestAds = true,
+                    consentStatus = AdConsentStatus.GRANTED,
+                    isNetworkAvailable = true
+                )
+            }
+        }
+        manager.recordBannerStatus(AdScreenLocation.HOME_DASHBOARD, AdLoadStatus.LOADING)
+        manager.recordBannerStatus(AdScreenLocation.HOME_DASHBOARD, AdLoadStatus.LOADED)
+        manager.recordBannerStatus(AdScreenLocation.REPORTS_BANNER, AdLoadStatus.LOADING)
+        manager.recordBannerStatus(AdScreenLocation.REPORTS_BANNER, AdLoadStatus.NO_FILL, "Code 3 (NO_FILL): No fill.", 3)
+        manager.recordNativeStatus(AdLoadStatus.LOADING)
+        manager.recordNativeStatus(AdLoadStatus.FAILED, "Code 2 (NETWORK_ERROR): Network error.", 2)
+        manager.recordBannerStatus(AdScreenLocation.TOOLS_HUB, AdLoadStatus.LOADING)
+        manager.recordPlacementSuppression(AdScreenLocation.TOOLS_HUB, "GAMING_SESSION_ACTIVE")
+
+        composeTestRule.setContent {
+            GameBoostTheme {
+                SettingsScreen(adManager = manager)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNode(hasScrollAction())
+            .performScrollToNode(hasTestTag("settings_ad_status_summary"))
+        composeTestRule.onNodeWithText("Home: LOADED (Req 1 · Ok 1 · NoFill 0 · Err 0)", substring = false)
+            .performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Reports: NO_FILL (Req 1 · Ok 0 · NoFill 1 · Err 0)", substring = false)
+            .performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Native: FAILED (Req 1 · Ok 0 · NoFill 0 · Err 1)", substring = false)
+            .performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Other: Tools: LOADING", substring = true)
+            .performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("All Placements Total: Req 4 · Ok 1 · NoFill 1 · Err 1", substring = false)
+            .performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Ready (0/1 adapters)", substring = true)
+            .performScrollTo().assertIsDisplayed()
+        composeTestRule.onNode(hasScrollAction())
+            .performScrollToNode(hasTestTag("settings_admob_diagnostics_card"))
+        composeTestRule.onNodeWithText("Initialized (0/1 ready)", substring = false)
+            .performScrollTo().assertIsDisplayed()
     }
 }

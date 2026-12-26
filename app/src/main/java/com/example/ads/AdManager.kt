@@ -101,9 +101,39 @@ enum class AdLoadStatus {
     UNAVAILABLE_OFFLINE
 }
 
+enum class AdSdkInitStatus {
+    PENDING,
+    INITIALIZING,
+    INITIALIZED,
+    FAILED
+}
+
+enum class AdConsentStatus {
+    PENDING,
+    CHECKING,
+    GRANTED,
+    NOT_GRANTED,
+    ERROR
+}
+
+data class AdPlacementDiagnostics(
+    val location: AdScreenLocation,
+    val status: AdLoadStatus = AdLoadStatus.IDLE,
+    val requestsCount: Int = 0,
+    val loadedCount: Int = 0,
+    val noFillCount: Int = 0,
+    val failedCount: Int = 0,
+    val refreshFailedCount: Int = 0,
+    val lastErrorCode: Int? = null,
+    val lastErrorMessage: String? = null,
+    val suppressionReason: String? = null
+)
+
 data class AdManagerState(
     val isSdkInitialized: Boolean = false,
+    val sdkInitStatus: AdSdkInitStatus = AdSdkInitStatus.PENDING,
     val canRequestAds: Boolean = false,
+    val consentStatus: AdConsentStatus = AdConsentStatus.PENDING,
     val isPrivacyOptionsRequired: Boolean = false,
     val isNetworkAvailable: Boolean = true,
     val isNetworkValidated: Boolean = true,
@@ -123,8 +153,21 @@ data class AdManagerState(
     val failedCount: Int = 0,
     val lastErrorCode: Int? = null,
     val lastAdError: String? = null,
-    val lastSuppressionReason: String? = null
-)
+    val lastSuppressionReason: String? = null,
+    val recoveryEpoch: Int = 0,
+    val placementDiagnostics: Map<AdScreenLocation, AdPlacementDiagnostics> = emptyMap()
+) {
+    fun diagnosticsFor(location: AdScreenLocation): AdPlacementDiagnostics {
+        placementDiagnostics[location]?.let { return it }
+        val fallbackStatus = when (location) {
+            AdScreenLocation.HOME_DASHBOARD -> homeBannerStatus
+            AdScreenLocation.REPORTS_BANNER -> reportsBannerStatus
+            AdScreenLocation.REPORTS_NATIVE_SPONSORED -> nativeSponsoredStatus
+            else -> if (lastBannerLocation == location) lastBannerStatus else AdLoadStatus.IDLE
+        }
+        return AdPlacementDiagnostics(location = location, status = fallbackStatus)
+    }
+}
 
 interface AdManager {
     val adState: StateFlow<AdManagerState>
@@ -142,7 +185,7 @@ interface AdManager {
 
     fun toggleAdMobTestMode(): Boolean
 
-    fun initializeMobileAdsIfPermitted(context: Context)
+    fun initializeMobileAdsIfPermitted(context: Context, forceRetry: Boolean = false)
 
     fun showPrivacyOptionsForm(activity: Activity, onDismissed: (String?) -> Unit)
 
@@ -161,6 +204,13 @@ interface AdManager {
         errorCode: Int? = null
     )
 
+    fun recordBannerRefreshOutcome(
+        location: AdScreenLocation,
+        isSuccess: Boolean,
+        errorMessage: String? = null,
+        errorCode: Int? = null
+    ) {}
+
     fun recordNativeStatus(
         status: AdLoadStatus,
         errorMessage: String? = null,
@@ -168,6 +218,10 @@ interface AdManager {
     )
 
     fun recordSuppressionReason(reason: String?) {}
+
+    fun recordPlacementSuppression(location: AdScreenLocation, reason: String?) {
+        recordSuppressionReason(reason)
+    }
 }
 
 open class DefaultAdManager(
@@ -232,10 +286,11 @@ open class DefaultAdManager(
         refreshNetworkStatus(activity.applicationContext)
         ConsentManager.gatherConsentAndInitializeAds(
             activity = activity,
-            onConsentUpdated = { canRequest, privacyRequired, statusText, error ->
+            onConsentUpdated = { canRequest, privacyRequired, consentState, statusText, error ->
                 _adState.update {
                     it.copy(
                         canRequestAds = canRequest,
+                        consentStatus = consentState,
                         isPrivacyOptionsRequired = privacyRequired,
                         consentStatusMessage = statusText,
                         lastAdError = error ?: it.lastAdError
@@ -245,10 +300,11 @@ open class DefaultAdManager(
                     initializeMobileAdsIfPermitted(activity.applicationContext)
                 }
             },
-            onSdkInitialized = { initialized, readyCount, totalCount, sdkMsg ->
+            onSdkStateChanged = { sdkInitStatus, initialized, readyCount, totalCount, sdkMsg ->
                 _adState.update {
                     it.copy(
                         isSdkInitialized = initialized,
+                        sdkInitStatus = sdkInitStatus,
                         readyAdaptersCount = readyCount,
                         totalAdaptersCount = totalCount,
                         sdkStatusMessage = sdkMsg
@@ -260,25 +316,28 @@ open class DefaultAdManager(
 
     override fun retryConsentAndSdkFlow(activity: Activity) {
         refreshNetworkStatus(activity.applicationContext)
+        _adState.update { it.copy(recoveryEpoch = it.recoveryEpoch + 1) }
         ConsentManager.retryConsentAndSdkFlow(
             activity = activity,
-            onConsentUpdated = { canRequest, privacyRequired, statusText, error ->
+            onConsentUpdated = { canRequest, privacyRequired, consentState, statusText, error ->
                 _adState.update {
                     it.copy(
                         canRequestAds = canRequest,
+                        consentStatus = consentState,
                         isPrivacyOptionsRequired = privacyRequired,
                         consentStatusMessage = statusText,
-                        lastAdError = error ?: it.lastAdError
+                        lastAdError = if (error != null) error else it.lastAdError
                     )
                 }
                 if (canRequest) {
-                    initializeMobileAdsIfPermitted(activity.applicationContext)
+                    initializeMobileAdsIfPermitted(activity.applicationContext, forceRetry = true)
                 }
             },
-            onSdkInitialized = { initialized, readyCount, totalCount, sdkMsg ->
+            onSdkStateChanged = { sdkInitStatus, initialized, readyCount, totalCount, sdkMsg ->
                 _adState.update {
                     it.copy(
                         isSdkInitialized = initialized,
+                        sdkInitStatus = sdkInitStatus,
                         readyAdaptersCount = readyCount,
                         totalAdaptersCount = totalCount,
                         sdkStatusMessage = sdkMsg
@@ -308,14 +367,16 @@ open class DefaultAdManager(
         return AdMobConfig.IS_TEST_MODE
     }
 
-    override fun initializeMobileAdsIfPermitted(context: Context) {
+    override fun initializeMobileAdsIfPermitted(context: Context, forceRetry: Boolean) {
         if (!_adState.value.canRequestAds) return
         ConsentManager.initializeMobileAdsInBackground(
             context = context.applicationContext,
-            onSdkInitialized = { initialized, readyCount, totalCount, sdkMsg ->
+            forceRetry = forceRetry,
+            onSdkStateChanged = { sdkInitStatus, initialized, readyCount, totalCount, sdkMsg ->
                 _adState.update {
                     it.copy(
                         isSdkInitialized = initialized,
+                        sdkInitStatus = sdkInitStatus,
                         readyAdaptersCount = readyCount,
                         totalAdaptersCount = totalCount,
                         sdkStatusMessage = sdkMsg
@@ -330,7 +391,7 @@ open class DefaultAdManager(
             _adState.update {
                 it.copy(
                     isPrivacyOptionsRequired = ConsentManager.isPrivacyOptionsRequired(activity),
-                    lastAdError = errorMsg
+                    lastAdError = errorMsg ?: it.lastAdError
                 )
             }
             onDismissed(errorMsg)
@@ -340,6 +401,7 @@ open class DefaultAdManager(
     override fun refreshNetworkStatus(context: Context): Boolean {
         val (online, validated) = readNetworkStatus(context)
         val prev = _adState.value
+        val reconnected = !prev.isNetworkAvailable && online
         if (prev.isNetworkAvailable != online || prev.isNetworkValidated != validated) {
             Log.w("ZeroXAds", "Network status changed: online=$online, validated=$validated")
         }
@@ -349,10 +411,12 @@ open class DefaultAdManager(
             } else {
                 "AdMob Production Ready (pub-9880038173911569)"
             }
+            val nextRecoveryEpoch = if (reconnected) current.recoveryEpoch + 1 else current.recoveryEpoch
             current.copy(
                 isNetworkAvailable = online,
                 isNetworkValidated = validated,
                 isTestMode = AdMobConfig.IS_TEST_MODE,
+                recoveryEpoch = nextRecoveryEpoch,
                 sdkStatusMessage = if (!online) {
                     "Offline mode — ads hidden without impact to tools"
                 } else if (current.isSdkInitialized) {
@@ -361,6 +425,9 @@ open class DefaultAdManager(
                     current.sdkStatusMessage
                 }
             )
+        }
+        if (reconnected && prev.canRequestAds && !prev.isSdkInitialized) {
+            initializeMobileAdsIfPermitted(context.applicationContext, forceRetry = true)
         }
         return online
     }
@@ -405,6 +472,25 @@ open class DefaultAdManager(
                 AdLoadStatus.LOADED -> null
                 else -> errorMessage ?: current.lastAdError
             }
+
+            val existingDiag = current.diagnosticsFor(location)
+            val updatedDiag = existingDiag.copy(
+                status = status,
+                requestsCount = if (status == AdLoadStatus.LOADING) existingDiag.requestsCount + 1 else existingDiag.requestsCount,
+                loadedCount = if (status == AdLoadStatus.LOADED) existingDiag.loadedCount + 1 else existingDiag.loadedCount,
+                noFillCount = if (status == AdLoadStatus.NO_FILL) existingDiag.noFillCount + 1 else existingDiag.noFillCount,
+                failedCount = if (status == AdLoadStatus.FAILED) existingDiag.failedCount + 1 else existingDiag.failedCount,
+                lastErrorCode = when (status) {
+                    AdLoadStatus.LOADED -> null
+                    AdLoadStatus.NO_FILL, AdLoadStatus.FAILED -> errorCode ?: existingDiag.lastErrorCode
+                    else -> existingDiag.lastErrorCode
+                },
+                lastErrorMessage = when (status) {
+                    AdLoadStatus.LOADED -> null
+                    else -> errorMessage ?: existingDiag.lastErrorMessage
+                }
+            )
+
             current.copy(
                 homeBannerStatus = if (location == AdScreenLocation.HOME_DASHBOARD) status else current.homeBannerStatus,
                 reportsBannerStatus = if (location == AdScreenLocation.REPORTS_BANNER) status else current.reportsBannerStatus,
@@ -415,7 +501,54 @@ open class DefaultAdManager(
                 noFillCount = newNoFill,
                 failedCount = newFailed,
                 lastErrorCode = nextErrorCode,
-                lastAdError = nextErrorMsg
+                lastAdError = nextErrorMsg,
+                placementDiagnostics = current.placementDiagnostics + (location to updatedDiag)
+            )
+        }
+    }
+
+    override fun recordBannerRefreshOutcome(
+        location: AdScreenLocation,
+        isSuccess: Boolean,
+        errorMessage: String?,
+        errorCode: Int?
+    ) {
+        _adState.update { current ->
+            val existingDiag = current.diagnosticsFor(location)
+            val isNoFill = !isSuccess && errorCode == AdRequest.ERROR_CODE_NO_FILL
+            val updatedDiag = if (isSuccess) {
+                existingDiag.copy(
+                    status = AdLoadStatus.LOADED,
+                    requestsCount = existingDiag.requestsCount + 1,
+                    loadedCount = existingDiag.loadedCount + 1,
+                    lastErrorCode = null,
+                    lastErrorMessage = null
+                )
+            } else {
+                existingDiag.copy(
+                    // Keep the displayed placement status as LOADED while the previously loaded ad remains on screen
+                    status = if (existingDiag.status == AdLoadStatus.LOADED) AdLoadStatus.LOADED else if (isNoFill) AdLoadStatus.NO_FILL else AdLoadStatus.FAILED,
+                    requestsCount = existingDiag.requestsCount + 1,
+                    noFillCount = if (isNoFill) existingDiag.noFillCount + 1 else existingDiag.noFillCount,
+                    failedCount = if (!isNoFill) existingDiag.failedCount + 1 else existingDiag.failedCount,
+                    refreshFailedCount = existingDiag.refreshFailedCount + 1,
+                    lastErrorCode = errorCode ?: existingDiag.lastErrorCode,
+                    lastErrorMessage = errorMessage ?: existingDiag.lastErrorMessage
+                )
+            }
+
+            current.copy(
+                homeBannerStatus = if (location == AdScreenLocation.HOME_DASHBOARD && isSuccess) AdLoadStatus.LOADED else current.homeBannerStatus,
+                reportsBannerStatus = if (location == AdScreenLocation.REPORTS_BANNER && isSuccess) AdLoadStatus.LOADED else current.reportsBannerStatus,
+                lastBannerLocation = location,
+                lastBannerStatus = updatedDiag.status,
+                totalRequestsCount = current.totalRequestsCount + 1,
+                totalLoadedCount = if (isSuccess) current.totalLoadedCount + 1 else current.totalLoadedCount,
+                noFillCount = if (isNoFill) current.noFillCount + 1 else current.noFillCount,
+                failedCount = if (!isSuccess && !isNoFill) current.failedCount + 1 else current.failedCount,
+                lastErrorCode = if (isSuccess) null else (errorCode ?: current.lastErrorCode),
+                lastAdError = if (isSuccess) null else (errorMessage ?: current.lastAdError),
+                placementDiagnostics = current.placementDiagnostics + (location to updatedDiag)
             )
         }
     }
@@ -439,6 +572,26 @@ open class DefaultAdManager(
                 AdLoadStatus.LOADED -> null
                 else -> errorMessage ?: current.lastAdError
             }
+
+            val location = AdScreenLocation.REPORTS_NATIVE_SPONSORED
+            val existingDiag = current.diagnosticsFor(location)
+            val updatedDiag = existingDiag.copy(
+                status = status,
+                requestsCount = if (status == AdLoadStatus.LOADING) existingDiag.requestsCount + 1 else existingDiag.requestsCount,
+                loadedCount = if (status == AdLoadStatus.LOADED) existingDiag.loadedCount + 1 else existingDiag.loadedCount,
+                noFillCount = if (status == AdLoadStatus.NO_FILL) existingDiag.noFillCount + 1 else existingDiag.noFillCount,
+                failedCount = if (status == AdLoadStatus.FAILED) existingDiag.failedCount + 1 else existingDiag.failedCount,
+                lastErrorCode = when (status) {
+                    AdLoadStatus.LOADED -> null
+                    AdLoadStatus.NO_FILL, AdLoadStatus.FAILED -> errorCode ?: existingDiag.lastErrorCode
+                    else -> existingDiag.lastErrorCode
+                },
+                lastErrorMessage = when (status) {
+                    AdLoadStatus.LOADED -> null
+                    else -> errorMessage ?: existingDiag.lastErrorMessage
+                }
+            )
+
             current.copy(
                 nativeSponsoredStatus = status,
                 totalRequestsCount = newRequests,
@@ -446,7 +599,8 @@ open class DefaultAdManager(
                 noFillCount = newNoFill,
                 failedCount = newFailed,
                 lastErrorCode = nextErrorCode,
-                lastAdError = nextErrorMsg
+                lastAdError = nextErrorMsg,
+                placementDiagnostics = current.placementDiagnostics + (location to updatedDiag)
             )
         }
     }
@@ -455,6 +609,26 @@ open class DefaultAdManager(
         _adState.update { current ->
             if (current.lastSuppressionReason == reason) current
             else current.copy(lastSuppressionReason = reason)
+        }
+    }
+
+    override fun recordPlacementSuppression(location: AdScreenLocation, reason: String?) {
+        _adState.update { current ->
+            val existingDiag = current.diagnosticsFor(location)
+            val updatedMap = if (existingDiag.suppressionReason == reason && current.placementDiagnostics.containsKey(location)) {
+                current.placementDiagnostics
+            } else {
+                current.placementDiagnostics + (location to existingDiag.copy(suppressionReason = reason))
+            }
+            val nextGlobalReason = reason ?: updatedMap.values.firstOrNull { !it.suppressionReason.isNullOrBlank() }?.suppressionReason
+            if (updatedMap === current.placementDiagnostics && current.lastSuppressionReason == nextGlobalReason) {
+                current
+            } else {
+                current.copy(
+                    lastSuppressionReason = nextGlobalReason,
+                    placementDiagnostics = updatedMap
+                )
+            }
         }
     }
 
@@ -513,9 +687,10 @@ internal object AdRetryPolicy {
     fun shouldResetForRecoveryTrigger(
         status: AdLoadStatus,
         errorCode: Int?,
-        hasLiveLoadedAd: Boolean
+        hasLiveLoadedAd: Boolean,
+        hasBackgroundRefreshFailure: Boolean = false
     ): Boolean {
-        if (hasLiveLoadedAd) return false
+        if (hasLiveLoadedAd) return hasBackgroundRefreshFailure && isRetryableErrorCode(errorCode)
         if (status != AdLoadStatus.NO_FILL && status != AdLoadStatus.FAILED) return false
         return isRetryableErrorCode(errorCode)
     }
@@ -524,13 +699,14 @@ internal object AdRetryPolicy {
 /**
  * Ensures each explicit ad request records at most one failure outcome (so a watchdog
  * timeout and a late onAdFailedToLoad callback never double-count the same request)
- * and prevents duplicate onAdLoaded increments for the same request token while still
- * allowing later AdMob auto-refresh loads after a successful load.
+ * and prevents duplicate onAdLoaded / background refresh error increments while still
+ * allowing genuine AdMob auto-refresh cycles after a successful load.
  */
 internal class AdRequestOutcomeTracker {
     private var currentToken: Long = 0L
     private var failureRecordedForToken: Long = -1L
     private var loadedRecordedForToken: Long = -1L
+    private var lastAutoRefreshFailureElapsedMs: Long = Long.MIN_VALUE
 
     fun beginRequest(): Long {
         currentToken += 1L
@@ -552,10 +728,26 @@ internal class AdRequestOutcomeTracker {
             // Allow genuine subsequent auto-refresh loads after a prior successful load
             currentToken += 1L
             loadedRecordedForToken = currentToken
+            lastAutoRefreshFailureElapsedMs = Long.MIN_VALUE
             return true
         }
         if (token == currentToken && loadedRecordedForToken == token) return false
         loadedRecordedForToken = token
+        lastAutoRefreshFailureElapsedMs = Long.MIN_VALUE
+        return true
+    }
+
+    fun tryRecordAutoRefreshFailure(
+        elapsedRealtimeMs: Long,
+        minDistinctRefreshGapMs: Long = MIN_AUTO_REFRESH_FAILURE_GAP_MS
+    ): Boolean {
+        if (loadedRecordedForToken <= 0L) return false
+        if (lastAutoRefreshFailureElapsedMs != Long.MIN_VALUE &&
+            elapsedRealtimeMs - lastAutoRefreshFailureElapsedMs < minDistinctRefreshGapMs
+        ) {
+            return false
+        }
+        lastAutoRefreshFailureElapsedMs = elapsedRealtimeMs
         return true
     }
 
@@ -563,28 +755,35 @@ internal class AdRequestOutcomeTracker {
         currentToken = 0L
         failureRecordedForToken = -1L
         loadedRecordedForToken = -1L
+        lastAutoRefreshFailureElapsedMs = Long.MIN_VALUE
+    }
+
+    companion object {
+        const val MIN_AUTO_REFRESH_FAILURE_GAP_MS: Long = 2_000L
     }
 }
 
 internal fun classifyAdError(errorCode: Int, message: String, domain: String): Pair<AdLoadStatus, String> {
+    val cleanMsg = message.ifBlank { "No message provided" }
+    val cleanDomain = domain.ifBlank { "unknown" }
     return when (errorCode) {
         AdRequest.ERROR_CODE_NO_FILL -> {
-            AdLoadStatus.NO_FILL to "Code 3 (NO_FILL): $message — Live AdMob inventory had no ad for this request (or account/app review pending)"
+            AdLoadStatus.NO_FILL to "Code 3 (NO_FILL): $cleanMsg ($cleanDomain)"
         }
         AdRequest.ERROR_CODE_NETWORK_ERROR -> {
-            AdLoadStatus.FAILED to "Code 2 (NETWORK_ERROR): $message ($domain)"
+            AdLoadStatus.FAILED to "Code 2 (NETWORK_ERROR): $cleanMsg ($cleanDomain)"
         }
         AdRequest.ERROR_CODE_INVALID_REQUEST -> {
-            AdLoadStatus.FAILED to "Code 1 (INVALID_REQUEST): $message ($domain)"
+            AdLoadStatus.FAILED to "Code 1 (INVALID_REQUEST): $cleanMsg ($cleanDomain)"
         }
         AdRequest.ERROR_CODE_INTERNAL_ERROR -> {
-            AdLoadStatus.FAILED to "Code 0 (INTERNAL_ERROR): $message ($domain)"
+            AdLoadStatus.FAILED to "Code 0 (INTERNAL_ERROR): $cleanMsg ($cleanDomain)"
         }
         AdRequest.ERROR_CODE_APP_ID_MISSING -> {
-            AdLoadStatus.FAILED to "Code 8 (APP_ID_MISSING): $message ($domain)"
+            AdLoadStatus.FAILED to "Code 8 (APP_ID_MISSING): $cleanMsg ($cleanDomain)"
         }
         else -> {
-            AdLoadStatus.FAILED to "Code $errorCode: $message ($domain)"
+            AdLoadStatus.FAILED to "Code $errorCode: $cleanMsg ($cleanDomain)"
         }
     }
 }

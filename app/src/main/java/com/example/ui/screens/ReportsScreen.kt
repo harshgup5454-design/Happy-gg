@@ -132,8 +132,6 @@ fun ReportsScreen(
         thermalSeverity = protectionStatus.overallSeverity
     )
     val reportsBannerVisibility = nativeAdVisibility.copy(location = AdScreenLocation.REPORTS_BANNER)
-    val shouldShowSponsoredCard = !effectiveIsPremium && adManager.canDisplayAds(nativeAdVisibility)
-    val shouldShowReportsBanner = adManager.canDisplayAds(reportsBannerVisibility)
 
     val formattedBenchmarkTime = remember(benchmarkSeconds) {
         val mins = benchmarkSeconds / 60
@@ -599,7 +597,7 @@ fun ReportsScreen(
             }
 
             // Clearly-labelled AdMob Native Sponsored Content
-            if (shouldShowSponsoredCard) {
+            if (!effectiveIsPremium) {
                 item {
                     AdMobNativeSponsoredCard(
                         visibilityContext = nativeAdVisibility,
@@ -717,13 +715,11 @@ fun ReportsScreen(
             }
 
         }
-            if (shouldShowReportsBanner) {
-                ZeroXAdBannerDock(
-                    visibilityContext = reportsBannerVisibility,
-                    adManager = adManager,
-                    testTagName = "reports_ad_banner_slot"
-                )
-            }
+            ZeroXAdBannerDock(
+                visibilityContext = reportsBannerVisibility,
+                adManager = adManager,
+                testTagName = "reports_ad_banner_slot"
+            )
             }
         }
     }

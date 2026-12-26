@@ -88,7 +88,6 @@ fun GamingSpaceScreen(
         }
     }
 
-    val adState by adManager.adState.collectAsState()
     val spaceVisibility = AdVisibilityContext(
         location = AdScreenLocation.GAME_SPACE,
         isGamingSessionActive = isBenchmarking || isAutopilotActive,
@@ -97,9 +96,6 @@ fun GamingSpaceScreen(
         isPermissionOrLoadingActive = isLoadingApps,
         thermalSeverity = thermalSeverity
     )
-    val shouldShowSpaceBanner = remember(adState, spaceVisibility) {
-        adManager.canDisplayAds(spaceVisibility)
-    }
 
     GameBoostAppBackground {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -511,13 +507,11 @@ fun GamingSpaceScreen(
 
             item { Spacer(modifier = Modifier.height(12.dp)) }
         }
-            if (shouldShowSpaceBanner) {
-                ZeroXAdBannerDock(
-                    visibilityContext = spaceVisibility,
-                    adManager = adManager,
-                    testTagName = "game_space_ad_banner_slot"
-                )
-            }
+            ZeroXAdBannerDock(
+                visibilityContext = spaceVisibility,
+                adManager = adManager,
+                testTagName = "game_space_ad_banner_slot"
+            )
         }
     }
 

@@ -743,7 +743,6 @@ fun AimTrainerMiniGameSection(
     var lastAccuracy by remember { mutableStateOf(0f) }
     var lastAvgReaction by remember { mutableStateOf(0) }
 
-    val adState by adManager.adState.collectAsState()
     val aimVisibility = AdVisibilityContext(
         location = AdScreenLocation.AIM_TRAINER,
         isGamingSessionActive = isAutopilotActive || isPlaying,
@@ -751,9 +750,6 @@ fun AimTrainerMiniGameSection(
         isAimTrainingActive = isPlaying,
         thermalSeverity = thermalSeverity
     )
-    val shouldShowAimBanner = !isPlaying && remember(adState, aimVisibility) {
-        adManager.canDisplayAds(aimVisibility)
-    }
 
     val density = LocalDensity.current
     val baseRadiusPx = remember(targetSize, density) {
@@ -882,13 +878,11 @@ fun AimTrainerMiniGameSection(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (shouldShowAimBanner) {
-            AdMobAdaptiveBannerSlot(
-                visibilityContext = aimVisibility,
-                adManager = adManager,
-                testTagName = "aim_trainer_ad_banner_slot"
-            )
-        }
+        AdMobAdaptiveBannerSlot(
+            visibilityContext = aimVisibility,
+            adManager = adManager,
+            testTagName = "aim_trainer_ad_banner_slot"
+        )
 
         GameBoostSurfaceCard(containerColor = SurfaceTitanium, borderColor = SurfaceTitaniumBorder) {
             Row(

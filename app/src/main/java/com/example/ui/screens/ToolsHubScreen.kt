@@ -60,16 +60,12 @@ fun ToolsHubScreen(
     onNavigateToDeviceIq: () -> Unit = {},
     onNavigateToCommandCenter: () -> Unit = {}
 ) {
-    val adState by adManager.adState.collectAsState()
     val toolsVisibility = AdVisibilityContext(
         location = AdScreenLocation.TOOLS_HUB,
         isGamingSessionActive = isGamingSessionActive || isAutopilotActive,
         isAutopilotSessionActive = isAutopilotActive,
         thermalSeverity = thermalSeverity
     )
-    val shouldShowToolsBanner = remember(adState, toolsVisibility) {
-        adManager.canDisplayAds(toolsVisibility)
-    }
 
     GameBoostAppBackground {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -396,13 +392,11 @@ fun ToolsHubScreen(
 
             item { Spacer(modifier = Modifier.height(12.dp)) }
         }
-            if (shouldShowToolsBanner) {
-                ZeroXAdBannerDock(
-                    visibilityContext = toolsVisibility,
-                    adManager = adManager,
-                    testTagName = "tools_hub_ad_banner_slot"
-                )
-            }
+            ZeroXAdBannerDock(
+                visibilityContext = toolsVisibility,
+                adManager = adManager,
+                testTagName = "tools_hub_ad_banner_slot"
+            )
         }
     }
 }

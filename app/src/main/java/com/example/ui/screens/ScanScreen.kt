@@ -97,7 +97,6 @@ fun ScanScreen(
         }
     }
 
-    val adState by adManager.adState.collectAsState()
     val scanVisibility = AdVisibilityContext(
         location = AdScreenLocation.DEVICE_DIAGNOSTICS,
         isGamingSessionActive = isAutopilotActive,
@@ -105,9 +104,6 @@ fun ScanScreen(
         isScanning = isScanning,
         thermalSeverity = thermalSeverity
     )
-    val shouldShowScanBanner = remember(adState, scanVisibility) {
-        adManager.canDisplayAds(scanVisibility)
-    }
 
     GameBoostAppBackground {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -918,13 +914,11 @@ fun ScanScreen(
 
             item { Spacer(modifier = Modifier.height(12.dp)) }
         }
-            if (shouldShowScanBanner) {
-                ZeroXAdBannerDock(
-                    visibilityContext = scanVisibility,
-                    adManager = adManager,
-                    testTagName = "device_diagnostics_ad_banner_slot"
-                )
-            }
+            ZeroXAdBannerDock(
+                visibilityContext = scanVisibility,
+                adManager = adManager,
+                testTagName = "device_diagnostics_ad_banner_slot"
+            )
         }
     }
 }

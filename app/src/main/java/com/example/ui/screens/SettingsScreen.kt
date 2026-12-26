@@ -35,8 +35,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.BuildConfig
+import com.example.ads.AdConsentStatus
+import com.example.ads.AdLoadStatus
 import com.example.ads.AdManager
 import com.example.ads.AdMobConfig
+import com.example.ads.AdScreenLocation
+import com.example.ads.AdSdkInitStatus
 import com.example.ads.GoogleAdMobManager
 import com.example.data.*
 import com.example.service.GamingOverlayService
@@ -651,6 +655,34 @@ fun SettingsScreen(
                     }
 
                     // Read-only live AdMob status visible in both debug & release builds
+                    val effectiveSdkStatus = if (adState.isSdkInitialized) AdSdkInitStatus.INITIALIZED else adState.sdkInitStatus
+                    val effectiveConsentStatus = if (adState.canRequestAds) AdConsentStatus.GRANTED else adState.consentStatus
+                    val homeDiag = adState.diagnosticsFor(AdScreenLocation.HOME_DASHBOARD)
+                    val reportsDiag = adState.diagnosticsFor(AdScreenLocation.REPORTS_BANNER)
+                    val nativeDiag = adState.diagnosticsFor(AdScreenLocation.REPORTS_NATIVE_SPONSORED)
+                    val otherLocations = listOf(
+                        AdScreenLocation.GAME_SPACE to "Games",
+                        AdScreenLocation.TOOLS_HUB to "Tools",
+                        AdScreenLocation.AIM_TRAINER to "Aim",
+                        AdScreenLocation.BENCHMARK_LAB to "Lab",
+                        AdScreenLocation.DEVICE_DIAGNOSTICS to "Scan",
+                        AdScreenLocation.NETWORK_TOOLS to "Net"
+                    )
+                    val activeOtherSummary = otherLocations.mapNotNull { (loc, label) ->
+                        val d = adState.diagnosticsFor(loc)
+                        if (d.status != AdLoadStatus.IDLE || d.requestsCount > 0 || !d.suppressionReason.isNullOrBlank()) {
+                            "$label: ${d.status.name} (Req ${d.requestsCount}/Ok ${d.loadedCount}/NF ${d.noFillCount}/Err ${d.failedCount})"
+                        } else null
+                    }
+                    val activeSuppressions = buildList {
+                        homeDiag.suppressionReason?.let { add("Home: $it") }
+                        reportsDiag.suppressionReason?.let { add("Reports: $it") }
+                        nativeDiag.suppressionReason?.let { add("Native: $it") }
+                        otherLocations.forEach { (loc, label) ->
+                            adState.diagnosticsFor(loc).suppressionReason?.let { add("$label: $it") }
+                        }
+                    }
+
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = GlassSteel,
@@ -663,25 +695,84 @@ fun SettingsScreen(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
+                            val sdkReleaseLabel = when (effectiveSdkStatus) {
+                                AdSdkInitStatus.INITIALIZED -> if (adState.totalAdaptersCount > 0 && adState.readyAdaptersCount == 0) {
+                                    "Ready (0/${adState.totalAdaptersCount} adapters)"
+                                } else {
+                                    "Ready"
+                                }
+                                AdSdkInitStatus.INITIALIZING -> "Initializing"
+                                AdSdkInitStatus.FAILED -> "Failed"
+                                AdSdkInitStatus.PENDING -> "Pending"
+                            }
+                            val consentReleaseLabel = when (effectiveConsentStatus) {
+                                AdConsentStatus.GRANTED -> "OK"
+                                AdConsentStatus.CHECKING -> "Checking"
+                                AdConsentStatus.NOT_GRANTED -> "Not Granted"
+                                AdConsentStatus.ERROR -> "Error"
+                                AdConsentStatus.PENDING -> "Pending"
+                            }
                             val netLabel = when {
                                 !adState.isNetworkAvailable -> "Offline"
                                 adState.isNetworkValidated -> "Online"
                                 else -> "Unvalidated"
                             }
                             Text(
-                                text = "Ad Status · SDK: ${if (adState.isSdkInitialized) "Ready" else "Pending"} · Consent: ${if (adState.canRequestAds) "OK" else "Pending"} · Net: $netLabel",
+                                text = "Ad Status · SDK: $sdkReleaseLabel · Consent: $consentReleaseLabel · Net: $netLabel",
                                 style = TelemetryMonoStyle.copy(fontSize = 9.5.sp),
                                 color = TextSecondary
                             )
                             Text(
-                                text = "Req ${adState.totalRequestsCount} · Ok ${adState.totalLoadedCount} · NoFill ${adState.noFillCount} · Err ${adState.failedCount} · Home: ${adState.homeBannerStatus.name} · Native: ${adState.nativeSponsoredStatus.name}",
+                                text = "Home: ${homeDiag.status.name} (Req ${homeDiag.requestsCount} · Ok ${homeDiag.loadedCount} · NoFill ${homeDiag.noFillCount} · Err ${homeDiag.failedCount})",
                                 style = TelemetryMonoStyle.copy(fontSize = 9.5.sp),
                                 color = MetallicSilver
                             )
-                            if (!adState.lastSuppressionReason.isNullOrBlank()) {
+                            Text(
+                                text = "Reports: ${reportsDiag.status.name} (Req ${reportsDiag.requestsCount} · Ok ${reportsDiag.loadedCount} · NoFill ${reportsDiag.noFillCount} · Err ${reportsDiag.failedCount})",
+                                style = TelemetryMonoStyle.copy(fontSize = 9.5.sp),
+                                color = MetallicSilver
+                            )
+                            Text(
+                                text = "Native: ${nativeDiag.status.name} (Req ${nativeDiag.requestsCount} · Ok ${nativeDiag.loadedCount} · NoFill ${nativeDiag.noFillCount} · Err ${nativeDiag.failedCount})",
+                                style = TelemetryMonoStyle.copy(fontSize = 9.5.sp),
+                                color = MetallicSilver
+                            )
+                            if (activeOtherSummary.isNotEmpty()) {
+                                Text(
+                                    text = "Other: ${activeOtherSummary.joinToString(" · ")}",
+                                    style = TelemetryMonoStyle.copy(fontSize = 9.sp),
+                                    color = TextMuted
+                                )
+                            }
+                            Text(
+                                text = "All Placements Total: Req ${adState.totalRequestsCount} · Ok ${adState.totalLoadedCount} · NoFill ${adState.noFillCount} · Err ${adState.failedCount}",
+                                style = TelemetryMonoStyle.copy(fontSize = 9.sp),
+                                color = TextMuted
+                            )
+                            if (activeSuppressions.isNotEmpty()) {
+                                Text(
+                                    text = "Suppressed · ${activeSuppressions.joinToString(" | ")}",
+                                    color = ZeroXAccentSoft,
+                                    fontSize = 9.5.sp,
+                                    lineHeight = 13.sp
+                                )
+                            } else if (!adState.lastSuppressionReason.isNullOrBlank()) {
                                 Text(
                                     text = "Suppressed: ${adState.lastSuppressionReason}",
                                     color = ZeroXAccentSoft,
+                                    fontSize = 9.5.sp,
+                                    lineHeight = 13.sp
+                                )
+                            }
+                            if (!homeDiag.lastErrorMessage.isNullOrBlank() || homeDiag.lastErrorCode != null) {
+                                Text(
+                                    text = buildString {
+                                        append("Home Error")
+                                        homeDiag.lastErrorCode?.let { append(" [$it]") }
+                                        append(": ")
+                                        append(homeDiag.lastErrorMessage ?: "Unknown load error")
+                                    },
+                                    color = ErrorRedBright,
                                     fontSize = 9.5.sp,
                                     lineHeight = 13.sp
                                 )
@@ -705,7 +796,7 @@ fun SettingsScreen(
                                     if (act != null) {
                                         adManager.refreshNetworkStatus(context)
                                         adManager.retryConsentAndSdkFlow(act)
-                                        privacyActionFeedback = "Refreshing ad connection..."
+                                        privacyActionFeedback = "Refreshing ad status..."
                                     } else {
                                         privacyActionFeedback = "Activity unavailable."
                                     }
@@ -730,6 +821,25 @@ fun SettingsScreen(
             // Developer AdMob Diagnostics & Live Status Section (Debug builds only)
             if (BuildConfig.DEBUG) {
                 item {
+                    val effectiveSdkStatus = if (adState.isSdkInitialized) AdSdkInitStatus.INITIALIZED else adState.sdkInitStatus
+                    val effectiveConsentStatus = if (adState.canRequestAds) AdConsentStatus.GRANTED else adState.consentStatus
+                    val homeDiag = adState.diagnosticsFor(AdScreenLocation.HOME_DASHBOARD)
+                    val reportsDiag = adState.diagnosticsFor(AdScreenLocation.REPORTS_BANNER)
+                    val nativeDiag = adState.diagnosticsFor(AdScreenLocation.REPORTS_NATIVE_SPONSORED)
+                    val otherDiags = listOf(
+                        AdScreenLocation.GAME_SPACE to "Games",
+                        AdScreenLocation.TOOLS_HUB to "Tools",
+                        AdScreenLocation.AIM_TRAINER to "Aim",
+                        AdScreenLocation.BENCHMARK_LAB to "Lab",
+                        AdScreenLocation.DEVICE_DIAGNOSTICS to "Scan",
+                        AdScreenLocation.NETWORK_TOOLS to "Net"
+                    ).mapNotNull { (loc, label) ->
+                        val d = adState.diagnosticsFor(loc)
+                        if (d.status != AdLoadStatus.IDLE || d.requestsCount > 0 || !d.suppressionReason.isNullOrBlank()) {
+                            "$label: ${d.status.name} (${d.requestsCount}/${d.loadedCount}/${d.noFillCount}/${d.failedCount})"
+                        } else null
+                    }
+
                     GameBoostSurfaceCard(
                         modifier = Modifier.testTag("settings_admob_diagnostics_card")
                     ) {
@@ -764,18 +874,23 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("SDK:", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-                            val sdkLabel = if (adState.isSdkInitialized) {
-                                if (adState.totalAdaptersCount > 0) {
+                            val sdkLabel = when (effectiveSdkStatus) {
+                                AdSdkInitStatus.INITIALIZED -> if (adState.totalAdaptersCount > 0) {
                                     "Initialized (${adState.readyAdaptersCount}/${adState.totalAdaptersCount} ready)"
                                 } else {
-                                    "Initialized"
+                                    "Initialized (Core SDK)"
                                 }
-                            } else {
-                                "Initializing"
+                                AdSdkInitStatus.INITIALIZING -> "Initializing"
+                                AdSdkInitStatus.FAILED -> "Failed"
+                                AdSdkInitStatus.PENDING -> "Pending"
                             }
                             Text(
                                 text = sdkLabel,
-                                color = if (adState.isSdkInitialized) NeonGreen else NeonOrange,
+                                color = when (effectiveSdkStatus) {
+                                    AdSdkInitStatus.INITIALIZED -> NeonGreen
+                                    AdSdkInitStatus.FAILED -> ErrorRedBright
+                                    else -> NeonOrange
+                                },
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 12.sp
                             )
@@ -787,9 +902,16 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("Consent:", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                            val consentLabel = when (effectiveConsentStatus) {
+                                AdConsentStatus.GRANTED -> "Ready"
+                                AdConsentStatus.CHECKING -> "Checking"
+                                AdConsentStatus.NOT_GRANTED -> "Not Granted"
+                                AdConsentStatus.ERROR -> "Error"
+                                AdConsentStatus.PENDING -> "Pending"
+                            }
                             Text(
-                                text = if (adState.canRequestAds) "Ready" else "Pending",
-                                color = if (adState.canRequestAds) NeonGreen else NeonOrange,
+                                text = consentLabel,
+                                color = if (effectiveConsentStatus == AdConsentStatus.GRANTED) NeonGreen else NeonOrange,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 12.sp
                             )
@@ -800,11 +922,17 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Counters:", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                            Text("Network:", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                            val netDebugLabel = when {
+                                !adState.isNetworkAvailable -> "Offline"
+                                adState.isNetworkValidated -> "Online (Validated)"
+                                else -> "Online (Unvalidated)"
+                            }
                             Text(
-                                text = "Req ${adState.totalRequestsCount} · Ok ${adState.totalLoadedCount} · NoFill ${adState.noFillCount} · Err ${adState.failedCount}",
-                                style = TelemetryMonoStyle.copy(fontSize = 10.sp),
-                                color = TextPrimary
+                                text = netDebugLabel,
+                                color = if (adState.isNetworkAvailable) NeonGreen else ErrorRedBright,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp
                             )
                         }
 
@@ -813,12 +941,37 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Slots:", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                            Text("All Slots Total:", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                             Text(
-                                text = "Home: ${adState.homeBannerStatus.name} · Reports: ${adState.reportsBannerStatus.name} · Native: ${adState.nativeSponsoredStatus.name}",
+                                text = "Req ${adState.totalRequestsCount} · Ok ${adState.totalLoadedCount} · NoFill ${adState.noFillCount} · Err ${adState.failedCount}",
+                                style = TelemetryMonoStyle.copy(fontSize = 10.sp),
+                                color = TextPrimary
+                            )
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Home: ${homeDiag.status.name} (Req ${homeDiag.requestsCount} · Ok ${homeDiag.loadedCount} · NoFill ${homeDiag.noFillCount} · Err ${homeDiag.failedCount})",
                                 style = TelemetryMonoStyle.copy(fontSize = 9.5.sp),
                                 color = MetallicSilver
                             )
+                            Text(
+                                text = "Reports: ${reportsDiag.status.name} (Req ${reportsDiag.requestsCount} · Ok ${reportsDiag.loadedCount} · NoFill ${reportsDiag.noFillCount} · Err ${reportsDiag.failedCount})",
+                                style = TelemetryMonoStyle.copy(fontSize = 9.5.sp),
+                                color = MetallicSilver
+                            )
+                            Text(
+                                text = "Native: ${nativeDiag.status.name} (Req ${nativeDiag.requestsCount} · Ok ${nativeDiag.loadedCount} · NoFill ${nativeDiag.noFillCount} · Err ${nativeDiag.failedCount})",
+                                style = TelemetryMonoStyle.copy(fontSize = 9.5.sp),
+                                color = MetallicSilver
+                            )
+                            if (otherDiags.isNotEmpty()) {
+                                Text(
+                                    text = "Other: ${otherDiags.joinToString(" · ")}",
+                                    style = TelemetryMonoStyle.copy(fontSize = 9.sp),
+                                    color = TextMuted
+                                )
+                            }
                         }
 
                         if (!adState.lastAdError.isNullOrBlank() || adState.lastErrorCode != null) {

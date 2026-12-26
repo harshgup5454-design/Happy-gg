@@ -53,7 +53,6 @@ fun BenchmarkLabScreen(
         BackHandler { onBackClick() }
     }
 
-    val adState by adManager.adState.collectAsState()
     val labVisibility = AdVisibilityContext(
         location = AdScreenLocation.BENCHMARK_LAB,
         isGamingSessionActive = isAutopilotActive || isLabRunning,
@@ -62,9 +61,6 @@ fun BenchmarkLabScreen(
         isLabRunning = isLabRunning,
         thermalSeverity = thermalSeverity
     )
-    val shouldShowLabBanner = remember(adState, labVisibility) {
-        adManager.canDisplayAds(labVisibility)
-    }
 
     GameBoostAppBackground {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -321,13 +317,11 @@ fun BenchmarkLabScreen(
 
             item { Spacer(modifier = Modifier.height(12.dp)) }
         }
-            if (shouldShowLabBanner) {
-                ZeroXAdBannerDock(
-                    visibilityContext = labVisibility,
-                    adManager = adManager,
-                    testTagName = "benchmark_lab_ad_banner_slot"
-                )
-            }
+            ZeroXAdBannerDock(
+                visibilityContext = labVisibility,
+                adManager = adManager,
+                testTagName = "benchmark_lab_ad_banner_slot"
+            )
         }
     }
 }

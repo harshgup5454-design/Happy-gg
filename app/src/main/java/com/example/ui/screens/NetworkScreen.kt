@@ -48,7 +48,6 @@ fun NetworkScreen(
         BackHandler { onBackClick() }
     }
 
-    val adState by adManager.adState.collectAsState()
     val networkVisibility = AdVisibilityContext(
         location = AdScreenLocation.NETWORK_TOOLS,
         isGamingSessionActive = isAutopilotActive,
@@ -56,9 +55,6 @@ fun NetworkScreen(
         isSpeedTesting = isSpeedTesting,
         thermalSeverity = thermalSeverity
     )
-    val shouldShowNetworkBanner = remember(adState, networkVisibility) {
-        adManager.canDisplayAds(networkVisibility)
-    }
 
     GameBoostAppBackground {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -389,13 +385,11 @@ fun NetworkScreen(
 
             item { Spacer(modifier = Modifier.height(12.dp)) }
         }
-            if (shouldShowNetworkBanner) {
-                ZeroXAdBannerDock(
-                    visibilityContext = networkVisibility,
-                    adManager = adManager,
-                    testTagName = "network_tools_ad_banner_slot"
-                )
-            }
+            ZeroXAdBannerDock(
+                visibilityContext = networkVisibility,
+                adManager = adManager,
+                testTagName = "network_tools_ad_banner_slot"
+            )
         }
     }
 }
