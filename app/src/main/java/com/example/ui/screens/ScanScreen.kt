@@ -71,6 +71,7 @@ fun ScanScreen(
     onRefreshStorageAnalysis: () -> Unit = onRefreshDiagnostics,
     isPremium: Boolean = false,
     isAutopilotActive: Boolean = false,
+    isBenchmarking: Boolean = false,
     thermalSeverity: ProtectionSeverity = ProtectionSeverity.SAFE,
     adManager: AdManager = GoogleAdMobManager,
     onBackClick: (() -> Unit)? = null
@@ -99,8 +100,9 @@ fun ScanScreen(
 
     val scanVisibility = AdVisibilityContext(
         location = AdScreenLocation.DEVICE_DIAGNOSTICS,
-        isGamingSessionActive = isAutopilotActive,
+        isGamingSessionActive = isBenchmarking || isAutopilotActive,
         isAutopilotSessionActive = isAutopilotActive,
+        isBenchmarking = isBenchmarking,
         isScanning = isScanning,
         thermalSeverity = thermalSeverity
     )

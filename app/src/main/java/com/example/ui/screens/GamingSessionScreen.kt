@@ -299,7 +299,7 @@ fun GamingSessionScreen(
                                 if (!hasOverlayPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                                     PermissionManager.openPermissionSettings(context, AppPermissionType.OVERLAY)
                                 } else if (isOverlayRunning) {
-                                    GamingOverlayService.stopOverlay(context)
+                                    GamingOverlayService.stopOverlayFromUserControl(context)
                                 } else {
                                     GamingOverlayService.startOverlay(context)
                                 }

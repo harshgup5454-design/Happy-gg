@@ -79,6 +79,7 @@ enum class AdScreenLocation {
 
 data class AdVisibilityContext(
     val location: AdScreenLocation,
+    val isOverlayOpen: Boolean = false,
     val isGamingSessionActive: Boolean = false,
     val isAutopilotSessionActive: Boolean = false,
     val isBenchmarking: Boolean = false,
@@ -197,6 +198,19 @@ interface AdManager {
 
     fun loadBannerAd(adView: AdView)
 
+    fun loadNativeAd(
+        context: Context,
+        adUnitId: String,
+        onLoaded: (com.google.android.gms.ads.nativead.NativeAd) -> Unit,
+        onAdListenerCallbacks: com.google.android.gms.ads.AdListener
+    ) {
+        val adLoader = com.google.android.gms.ads.AdLoader.Builder(context, adUnitId)
+            .forNativeAd(onLoaded)
+            .withAdListener(onAdListenerCallbacks)
+            .build()
+        adLoader.loadAd(buildAdRequest())
+    }
+
     fun recordBannerStatus(
         location: AdScreenLocation,
         status: AdLoadStatus,
@@ -263,6 +277,7 @@ open class DefaultAdManager(
         }
         if (!isAllowedLocation) return "DISALLOWED_LOCATION (${visibilityContext.location})"
 
+        if (visibilityContext.isOverlayOpen) return "OVERLAY_OR_SLIDER_OPEN"
         if (visibilityContext.isGamingSessionActive) return "GAMING_SESSION_ACTIVE"
         if (visibilityContext.isAutopilotSessionActive) return "AUTOPILOT_SESSION_ACTIVE"
         if (visibilityContext.isBenchmarking) return "BENCHMARKING_ACTIVE"
@@ -688,9 +703,11 @@ internal object AdRetryPolicy {
         status: AdLoadStatus,
         errorCode: Int?,
         hasLiveLoadedAd: Boolean,
-        hasBackgroundRefreshFailure: Boolean = false
+        hasBackgroundRefreshFailure: Boolean = false,
+        isStaleInFlight: Boolean = false
     ): Boolean {
         if (hasLiveLoadedAd) return hasBackgroundRefreshFailure && isRetryableErrorCode(errorCode)
+        if (status == AdLoadStatus.LOADING) return isStaleInFlight
         if (status != AdLoadStatus.NO_FILL && status != AdLoadStatus.FAILED) return false
         return isRetryableErrorCode(errorCode)
     }
@@ -709,6 +726,11 @@ internal class AdRequestOutcomeTracker {
     private var lastAutoRefreshFailureElapsedMs: Long = Long.MIN_VALUE
 
     fun beginRequest(): Long {
+        currentToken += 1L
+        return currentToken
+    }
+
+    fun invalidatePending(): Long {
         currentToken += 1L
         return currentToken
     }

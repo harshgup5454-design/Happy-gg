@@ -1291,8 +1291,7 @@ fun DashboardScreen(
                                                 onNavigateToOverlaySettings()
                                             }
                                         } else if (isOverlayRunning) {
-                                            GamingOverlayService.stopOverlay(context)
-                                            GamingOverlayService.clearLastOverlayError()
+                                            GamingOverlayService.stopOverlayFromUserControl(context)
                                         } else {
                                             GamingOverlayService.startOverlay(context)
                                         }

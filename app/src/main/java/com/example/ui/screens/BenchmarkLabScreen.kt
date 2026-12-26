@@ -39,6 +39,7 @@ fun BenchmarkLabScreen(
     telemetryThermal: String,
     isPremium: Boolean = false,
     isAutopilotActive: Boolean = false,
+    isBenchmarking: Boolean = false,
     thermalSeverity: ProtectionSeverity = ProtectionSeverity.SAFE,
     adManager: AdManager = GoogleAdMobManager,
     onRunWorkload: (Context, WorkloadType) -> Unit,
@@ -55,9 +56,9 @@ fun BenchmarkLabScreen(
 
     val labVisibility = AdVisibilityContext(
         location = AdScreenLocation.BENCHMARK_LAB,
-        isGamingSessionActive = isAutopilotActive || isLabRunning,
+        isGamingSessionActive = isBenchmarking || isAutopilotActive || isLabRunning,
         isAutopilotSessionActive = isAutopilotActive,
-        isBenchmarking = isLabRunning,
+        isBenchmarking = isBenchmarking || isLabRunning,
         isLabRunning = isLabRunning,
         thermalSeverity = thermalSeverity
     )

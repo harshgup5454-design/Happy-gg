@@ -357,8 +357,7 @@ fun SettingsScreen(
                                             canDrawOverlay = false
                                         }
                                     } else {
-                                        GamingOverlayService.stopOverlay(context)
-                                        GamingOverlayService.clearLastOverlayError()
+                                        GamingOverlayService.stopOverlayFromUserControl(context)
                                         overlayActionFeedback = null
                                     }
                                 },

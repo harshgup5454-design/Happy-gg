@@ -464,6 +464,23 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         }
 
         /**
+         * Called when the user explicitly turns OFF the floating sidebar switch/stop button
+         * inside Settings, Dashboard, or Gaming Session screens. If the overlay was auto-started
+         * by an active gaming session, ends that session cleanly so ads and system settings
+         * recover instead of remaining orphaned; otherwise stops only the overlay service.
+         */
+        fun stopOverlayFromUserControl(context: Context): Job? {
+            val appContext = context.applicationContext
+            clearLastOverlayError()
+            return if (_isSessionOwnedOverlay.value) {
+                requestEndSession(appContext)
+            } else {
+                stopOverlay(appContext)
+                null
+            }
+        }
+
+        /**
          * Hides the floating HUD and pauses unnecessary polling without ending the active gaming
          * session or restoring Quick Boost / DeviceControlEngine system settings.
          */

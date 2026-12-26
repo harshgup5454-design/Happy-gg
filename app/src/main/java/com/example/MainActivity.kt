@@ -65,6 +65,7 @@ import com.example.companion.GamingCompanionScheduler
 import com.example.data.*
 import com.example.service.GamingOverlayService
 import com.example.ui.components.GamingSidebarContainer
+import com.example.ui.components.LocalAdOverlaySuppressed
 import com.example.ui.components.ZeroXBottomNavItem
 import com.example.ui.components.ZeroXPremiumBottomBar
 import com.example.ui.components.rememberReducedMotionEnabled
@@ -742,6 +743,9 @@ class MainActivity : ComponentActivity() {
                                                 .fillMaxHeight(),
                                             contentAlignment = Alignment.TopCenter
                                         ) {
+                                            CompositionLocalProvider(
+                                                LocalAdOverlaySuppressed provides (isSidebarOpen || isOverlayHudRunning)
+                                            ) {
                                             NavHost(
                                                 navController = navController,
                                                 startDestination = Screen.Dashboard.route,
@@ -1147,6 +1151,7 @@ class MainActivity : ComponentActivity() {
                                             onRefreshStorageAnalysis = { viewModel.refreshStorageAnalysis(applicationContext) },
                                             isPremium = entitlement.isPremium,
                                             isAutopilotActive = autopilotState.isSessionActive,
+                                            isBenchmarking = isBenchmarking,
                                             thermalSeverity = protectionStatus.overallSeverity,
                                             onBackClick = { navController.popBackStack() }
                                         )
@@ -1166,6 +1171,7 @@ class MainActivity : ComponentActivity() {
                                             onClearHistory = { viewModel.clearNetworkHistory() },
                                             isPremium = entitlement.isPremium,
                                             isAutopilotActive = autopilotState.isSessionActive,
+                                            isBenchmarking = isBenchmarking,
                                             thermalSeverity = protectionStatus.overallSeverity,
                                             onBackClick = { navController.popBackStack() }
                                         )
@@ -1234,6 +1240,7 @@ class MainActivity : ComponentActivity() {
                                             onImportProfilesJson = { raw -> viewModel.importSensitivityProfilesJson(raw) },
                                             isPremium = entitlement.isPremium,
                                             isAutopilotActive = autopilotState.isSessionActive,
+                                            isBenchmarking = isBenchmarking,
                                             thermalSeverity = protectionStatus.overallSeverity,
                                             initialTab = pendingAimTab,
                                             onBackClick = { navController.popBackStack() }
@@ -1254,6 +1261,7 @@ class MainActivity : ComponentActivity() {
                                             telemetryThermal = labTelemetryThermal,
                                             isPremium = entitlement.isPremium,
                                             isAutopilotActive = autopilotState.isSessionActive,
+                                            isBenchmarking = isBenchmarking,
                                             thermalSeverity = protectionStatus.overallSeverity,
                                             onRunWorkload = { ctx, workload -> viewModel.runBenchmarkLabWorkload(ctx, workload) },
                                             onCancelLab = { viewModel.cancelBenchmarkLab() },
@@ -1567,6 +1575,7 @@ class MainActivity : ComponentActivity() {
                                             }
                                         )
                                     }
+                                            }
                                             }
                                         }
                                     }

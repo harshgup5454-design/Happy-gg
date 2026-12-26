@@ -75,6 +75,7 @@ fun AimIntelligenceScreen(
     onImportProfilesJson: (String) -> Int = { 0 },
     isPremium: Boolean = false,
     isAutopilotActive: Boolean = false,
+    isBenchmarking: Boolean = false,
     thermalSeverity: ProtectionSeverity = ProtectionSeverity.SAFE,
     adManager: AdManager = GoogleAdMobManager,
     initialTab: Int = 0,
@@ -176,6 +177,7 @@ fun AimIntelligenceScreen(
                     3 -> AimTrainerMiniGameSection(
                         isPremium = isPremium,
                         isAutopilotActive = isAutopilotActive,
+                        isBenchmarking = isBenchmarking,
                         thermalSeverity = thermalSeverity,
                         adManager = adManager,
                         onSaveSession = onSaveTrainingSession
@@ -720,6 +722,7 @@ fun RotationCalibrationSection(
 fun AimTrainerMiniGameSection(
     isPremium: Boolean = false,
     isAutopilotActive: Boolean = false,
+    isBenchmarking: Boolean = false,
     thermalSeverity: ProtectionSeverity = ProtectionSeverity.SAFE,
     adManager: AdManager = GoogleAdMobManager,
     onSaveSession: (AimTrainingSessionStats) -> Unit
@@ -745,8 +748,9 @@ fun AimTrainerMiniGameSection(
 
     val aimVisibility = AdVisibilityContext(
         location = AdScreenLocation.AIM_TRAINER,
-        isGamingSessionActive = isAutopilotActive || isPlaying,
+        isGamingSessionActive = isBenchmarking || isAutopilotActive || isPlaying,
         isAutopilotSessionActive = isAutopilotActive,
+        isBenchmarking = isBenchmarking,
         isAimTrainingActive = isPlaying,
         thermalSeverity = thermalSeverity
     )

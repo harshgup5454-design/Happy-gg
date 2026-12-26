@@ -64,6 +64,7 @@ fun ToolsHubScreen(
         location = AdScreenLocation.TOOLS_HUB,
         isGamingSessionActive = isGamingSessionActive || isAutopilotActive,
         isAutopilotSessionActive = isAutopilotActive,
+        isBenchmarking = isGamingSessionActive,
         thermalSeverity = thermalSeverity
     )
 

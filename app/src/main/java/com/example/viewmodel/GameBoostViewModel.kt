@@ -1746,6 +1746,7 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
             )
             // Clear remaining session state only after restoration has been handled
             _activeMonitoredGame.update { null }
+            _isNoHudSessionActive.update { false }
             currentSnapshots.clear()
             activeSessionStartTimeMs = 0L
             activeSessionStartElapsedMs = 0L

@@ -38,7 +38,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.ads.*
 import com.example.ui.theme.*
 import com.google.android.gms.ads.AdListener
-import com.google.android.gms.ads.AdLoader
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.AdSize
 import com.google.android.gms.ads.AdView
@@ -51,6 +50,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 private const val ZEROX_ADS_TAG = "ZeroXAds"
 private const val AD_LOAD_TIMEOUT_MS = 25_000L
+
+/**
+ * Propagates active gaming slider / floating overlay state to all Banner and Native placements
+ * without modifying screen signatures or creating a competing ad suppression system.
+ */
+val LocalAdOverlaySuppressed = compositionLocalOf { false }
 
 internal fun <T> resolveLoadedNativeAdForState(
     isDisposed: AtomicBoolean,
@@ -112,8 +117,17 @@ fun AdMobAdaptiveBannerSlot(
         adManager.refreshNetworkStatus(context)
     }
 
-    val suppressionReason = remember(adState, visibilityContext) {
-        adManager.explainCannotDisplayReason(visibilityContext)
+    val isOverlaySuppressed = LocalAdOverlaySuppressed.current
+    val effectiveVisibilityContext = remember(visibilityContext, isOverlaySuppressed) {
+        if (isOverlaySuppressed && !visibilityContext.isOverlayOpen) {
+            visibilityContext.copy(isOverlayOpen = true)
+        } else {
+            visibilityContext
+        }
+    }
+
+    val suppressionReason = remember(adState, effectiveVisibilityContext) {
+        adManager.explainCannotDisplayReason(effectiveVisibilityContext)
     }
     val canShow = suppressionReason == null
 
@@ -155,6 +169,9 @@ fun AdMobAdaptiveBannerSlot(
     var inFlightStartedElapsedMs by remember(adUnitId, visibilityContext.location) {
         mutableLongStateOf(0L)
     }
+    var suppressedOrPausedAtElapsedMs by remember(adUnitId, visibilityContext.location) {
+        mutableLongStateOf(0L)
+    }
     var lastRecoveryResetElapsedMs by remember(adUnitId, visibilityContext.location) {
         mutableLongStateOf(0L)
     }
@@ -181,24 +198,32 @@ fun AdMobAdaptiveBannerSlot(
     }
 
     fun tryResetRetryForRecovery(triggerName: String, bypassCooldown: Boolean = false) {
+        val now = android.os.SystemClock.elapsedRealtime()
         val hasLiveLoadedAd = hasEverLoadedAd && localLoadStatus == AdLoadStatus.LOADED
-        if (!AdRetryPolicy.shouldResetForRecoveryTrigger(
+        val isStaleInFlight = !hasLiveLoadedAd &&
+            localLoadStatus == AdLoadStatus.LOADING &&
+            inFlightStartedElapsedMs > 0L &&
+            (now - inFlightStartedElapsedMs) >= AD_LOAD_TIMEOUT_MS
+        val isStuckIdle = !hasLiveLoadedAd &&
+            localLoadStatus == AdLoadStatus.IDLE &&
+            hasIssuedInitialLoad
+        if (!isStuckIdle && !AdRetryPolicy.shouldResetForRecoveryTrigger(
                 status = localLoadStatus,
                 errorCode = lastErrorCode,
                 hasLiveLoadedAd = hasLiveLoadedAd,
-                hasBackgroundRefreshFailure = hasBackgroundRefreshFailure
+                hasBackgroundRefreshFailure = hasBackgroundRefreshFailure,
+                isStaleInFlight = isStaleInFlight
             )
         ) {
             return
         }
-        val now = android.os.SystemClock.elapsedRealtime()
         if (!bypassCooldown && lastRecoveryResetElapsedMs > 0L &&
             now - lastRecoveryResetElapsedMs < AdRetryPolicy.MIN_RECOVERY_RETRY_GAP_MS
         ) {
             return
         }
         lastRecoveryResetElapsedMs = now
-        Log.w(ZEROX_ADS_TAG, "Banner $triggerName retry reset: location=${visibilityContext.location}, liveLoaded=$hasLiveLoadedAd")
+        Log.w(ZEROX_ADS_TAG, "Banner $triggerName retry reset: location=${visibilityContext.location}, liveLoaded=$hasLiveLoadedAd, stale=$isStaleInFlight")
         if (hasLiveLoadedAd) {
             // Keep existing banner visible while scheduling an in-place recovery refresh
             if (triggerName != "ON_RESUME" || lastErrorCode == AdRequest.ERROR_CODE_NETWORK_ERROR) {
@@ -207,6 +232,9 @@ fun AdMobAdaptiveBannerSlot(
                 pendingInPlaceRefresh = true
             }
         } else {
+            if (localLoadStatus == AdLoadStatus.LOADING) {
+                requestTracker.invalidatePending()
+            }
             consecutiveFailures = 0
             hasIssuedInitialLoad = false
             inFlightStartedElapsedMs = 0L
@@ -233,6 +261,7 @@ fun AdMobAdaptiveBannerSlot(
             hasBackgroundRefreshFailure = false
             pendingInPlaceRefresh = false
             inFlightStartedElapsedMs = 0L
+            suppressedOrPausedAtElapsedMs = 0L
             consecutiveFailures = 0
             lastErrorCode = null
             requestTracker.reset()
@@ -240,17 +269,43 @@ fun AdMobAdaptiveBannerSlot(
             previousCanShow = false
             return@LaunchedEffect
         }
-        if (adView != null && !destroyedBannerViews.contains(adView)) {
-            if (!canShow || !isLifecycleStarted) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!canShow || !isLifecycleStarted) {
+            if (suppressedOrPausedAtElapsedMs == 0L) {
+                suppressedOrPausedAtElapsedMs = now
+            }
+            if (adView != null && !destroyedBannerViews.contains(adView)) {
                 try { adView.pause() } catch (_: Throwable) {}
-            } else {
-                try { adView.resume() } catch (_: Throwable) {}
+            }
+        } else {
+            val pausedAt = suppressedOrPausedAtElapsedMs
+            suppressedOrPausedAtElapsedMs = 0L
+            if (pausedAt > 0L && localLoadStatus == AdLoadStatus.LOADING && inFlightStartedElapsedMs > 0L) {
+                val totalSinceStart = now - inFlightStartedElapsedMs
+                if (totalSinceStart < AD_LOAD_TIMEOUT_MS) {
+                    inFlightStartedElapsedMs += (now - pausedAt).coerceAtLeast(0L)
+                }
+            }
+            if (adView != null && !destroyedBannerViews.contains(adView)) {
+                try {
+                    val desiredVisibility = if (
+                        localLoadStatus == AdLoadStatus.LOADED ||
+                        localLoadStatus == AdLoadStatus.IDLE ||
+                        localLoadStatus == AdLoadStatus.LOADING
+                    ) View.VISIBLE else View.GONE
+                    if (adView.visibility != desiredVisibility) {
+                        adView.visibility = desiredVisibility
+                    }
+                    adView.resume()
+                    adView.requestLayout()
+                    adView.invalidate()
+                } catch (_: Throwable) {}
             }
         }
         val becameEligible = !previousCanShow && canShow
         previousCanShow = canShow
         if (becameEligible) {
-            tryResetRetryForRecovery("suppression cleared")
+            tryResetRetryForRecovery("suppression cleared", bypassCooldown = true)
         }
     }
 
@@ -408,8 +463,8 @@ fun AdMobAdaptiveBannerSlot(
         }
     }
 
-    LaunchedEffect(localLoadStatus, activeAdView, isLifecycleStarted, inFlightStartedElapsedMs) {
-        if (localLoadStatus != AdLoadStatus.LOADING || activeAdView == null || !isLifecycleStarted) {
+    LaunchedEffect(localLoadStatus, activeAdView, isLifecycleStarted, canShow, inFlightStartedElapsedMs) {
+        if (localLoadStatus != AdLoadStatus.LOADING || activeAdView == null || !isLifecycleStarted || !canShow) {
             return@LaunchedEffect
         }
         val watchedToken = requestTracker.currentToken()
@@ -678,7 +733,14 @@ fun AdMobAdaptiveBannerSlot(
                             }
                         },
                         update = { view ->
-                            view.visibility = if (shouldOccupyAdSlotHeight) View.VISIBLE else View.GONE
+                            val targetVisibility = if (shouldOccupyAdSlotHeight) View.VISIBLE else View.GONE
+                            if (view.visibility != targetVisibility) {
+                                view.visibility = targetVisibility
+                                if (targetVisibility == View.VISIBLE) {
+                                    view.requestLayout()
+                                    view.invalidate()
+                                }
+                            }
                         },
                         onRelease = { view ->
                             if (view is AdView) {
@@ -761,8 +823,17 @@ fun AdMobNativeSponsoredCard(
         adManager.refreshNetworkStatus(context)
     }
 
-    val suppressionReason = remember(adState, visibilityContext) {
-        adManager.explainCannotDisplayReason(visibilityContext)
+    val isOverlaySuppressed = LocalAdOverlaySuppressed.current
+    val effectiveVisibilityContext = remember(visibilityContext, isOverlaySuppressed) {
+        if (isOverlaySuppressed && !visibilityContext.isOverlayOpen) {
+            visibilityContext.copy(isOverlayOpen = true)
+        } else {
+            visibilityContext
+        }
+    }
+
+    val suppressionReason = remember(adState, effectiveVisibilityContext) {
+        adManager.explainCannotDisplayReason(effectiveVisibilityContext)
     }
     val canShow = suppressionReason == null
 
@@ -780,6 +851,7 @@ fun AdMobNativeSponsoredCard(
     var reloadTrigger by remember { mutableIntStateOf(0) }
     var inFlightKey by remember(adUnitId) { mutableStateOf<String?>(null) }
     var inFlightStartedElapsedMs by remember(adUnitId) { mutableLongStateOf(0L) }
+    var suppressedOrPausedAtElapsedMs by remember(adUnitId) { mutableLongStateOf(0L) }
     var lastRecoveryResetElapsedMs by remember(adUnitId) { mutableLongStateOf(0L) }
     var isLifecycleStarted by remember(lifecycleOwner) {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
@@ -792,23 +864,33 @@ fun AdMobNativeSponsoredCard(
     val isDisposed = remember(adUnitId) { AtomicBoolean(false) }
 
     fun tryResetNativeRetryForRecovery(triggerName: String, bypassCooldown: Boolean = false) {
+        val now = android.os.SystemClock.elapsedRealtime()
         val hasLiveAd = loadedNativeAd != null && nativeStatus == AdLoadStatus.LOADED
-        if (!AdRetryPolicy.shouldResetForRecoveryTrigger(
+        val isStaleInFlight = !hasLiveAd &&
+            nativeStatus == AdLoadStatus.LOADING &&
+            inFlightStartedElapsedMs > 0L &&
+            (now - inFlightStartedElapsedMs) >= AD_LOAD_TIMEOUT_MS
+        val isMissingAdAfterLoad = loadedNativeAd == null && nativeStatus == AdLoadStatus.LOADED
+        if (!isMissingAdAfterLoad && !AdRetryPolicy.shouldResetForRecoveryTrigger(
                 status = nativeStatus,
                 errorCode = lastErrorCode,
-                hasLiveLoadedAd = hasLiveAd
+                hasLiveLoadedAd = hasLiveAd,
+                isStaleInFlight = isStaleInFlight
             )
         ) {
             return
         }
-        val now = android.os.SystemClock.elapsedRealtime()
         if (!bypassCooldown && lastRecoveryResetElapsedMs > 0L &&
             now - lastRecoveryResetElapsedMs < AdRetryPolicy.MIN_RECOVERY_RETRY_GAP_MS
         ) {
             return
         }
         lastRecoveryResetElapsedMs = now
-        Log.w(ZEROX_ADS_TAG, "Native ad $triggerName retry reset: unit=$adUnitId")
+        Log.w(ZEROX_ADS_TAG, "Native ad $triggerName retry reset: unit=$adUnitId, stale=$isStaleInFlight")
+        if (nativeStatus == AdLoadStatus.LOADING) {
+            nativeRequestTracker.invalidatePending()
+        }
+        nativeStatus = AdLoadStatus.IDLE
         consecutiveFailures = 0
         inFlightKey = null
         inFlightStartedElapsedMs = 0L
@@ -825,9 +907,9 @@ fun AdMobNativeSponsoredCard(
         }
     }
 
-    // Preserve loaded NativeAd during temporary suppression (scan, dialog, offline blip);
+    // Preserve loaded NativeAd during temporary suppression (scan, dialog, slider/overlay, offline blip);
     // destroy only if UMP consent is revoked or user is Pro-entitled.
-    LaunchedEffect(canShow, adState.canRequestAds, suppressionReason) {
+    LaunchedEffect(canShow, adState.canRequestAds, suppressionReason, isLifecycleStarted) {
         val isProSuppressed = suppressionReason?.startsWith("PRO_ENTITLED") == true
         if (!adState.canRequestAds || isProSuppressed) {
             try {
@@ -836,6 +918,7 @@ fun AdMobNativeSponsoredCard(
             loadedNativeAd = null
             inFlightKey = null
             inFlightStartedElapsedMs = 0L
+            suppressedOrPausedAtElapsedMs = 0L
             consecutiveFailures = 0
             lastErrorCode = null
             nativeRequestTracker.reset()
@@ -843,10 +926,25 @@ fun AdMobNativeSponsoredCard(
             previousCanShow = false
             return@LaunchedEffect
         }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!canShow || !isLifecycleStarted) {
+            if (suppressedOrPausedAtElapsedMs == 0L) {
+                suppressedOrPausedAtElapsedMs = now
+            }
+        } else {
+            val pausedAt = suppressedOrPausedAtElapsedMs
+            suppressedOrPausedAtElapsedMs = 0L
+            if (pausedAt > 0L && nativeStatus == AdLoadStatus.LOADING && inFlightStartedElapsedMs > 0L) {
+                val totalSinceStart = now - inFlightStartedElapsedMs
+                if (totalSinceStart < AD_LOAD_TIMEOUT_MS) {
+                    inFlightStartedElapsedMs += (now - pausedAt).coerceAtLeast(0L)
+                }
+            }
+        }
         val becameEligible = !previousCanShow && canShow
         previousCanShow = canShow
         if (becameEligible) {
-            tryResetNativeRetryForRecovery("suppression cleared")
+            tryResetNativeRetryForRecovery("suppression cleared", bypassCooldown = true)
         }
     }
 
@@ -917,15 +1015,18 @@ fun AdMobNativeSponsoredCard(
             val requestToken = nativeRequestTracker.beginRequest()
             Log.w(ZEROX_ADS_TAG, "Native ad request start: unit=$adUnitId, testMode=${AdMobConfig.IS_TEST_MODE}")
             adManager.recordNativeStatus(AdLoadStatus.LOADING)
-            val adLoader = AdLoader.Builder(context, adUnitId)
-                .forNativeAd { nativeAd ->
+            adManager.loadNativeAd(
+                context = context,
+                adUnitId = adUnitId,
+                onLoaded = { nativeAd ->
                     inFlightStartedElapsedMs = 0L
+                    inFlightKey = null
                     val accepted = resolveLoadedNativeAdForState(
                         isDisposed = isDisposed,
                         currentAd = loadedNativeAd,
                         incomingAd = nativeAd,
                         destroyAd = { it.destroy() }
-                    ) ?: return@forNativeAd
+                    ) ?: return@loadNativeAd
                     val shouldCountLoaded = nativeRequestTracker.tryRecordLoaded(requestToken)
                     loadedNativeAd = accepted
                     nativeStatus = AdLoadStatus.LOADED
@@ -935,11 +1036,12 @@ fun AdMobNativeSponsoredCard(
                     if (shouldCountLoaded) {
                         adManager.recordNativeStatus(AdLoadStatus.LOADED)
                     }
-                }
-                .withAdListener(object : AdListener() {
+                },
+                onAdListenerCallbacks = object : AdListener() {
                     override fun onAdFailedToLoad(adError: LoadAdError) {
                         if (isDisposed.get()) return
                         inFlightStartedElapsedMs = 0L
+                        inFlightKey = null
                         if (!nativeRequestTracker.tryRecordFailure(requestToken)) {
                             Log.w(ZEROX_ADS_TAG, "Native ad duplicate failure ignored: unit=$adUnitId, code=${adError.code}")
                             return
@@ -965,6 +1067,7 @@ fun AdMobNativeSponsoredCard(
                             errorCode = adError.code
                         )
                     }
+
                     override fun onAdImpression() {
                         Log.w(ZEROX_ADS_TAG, "Native ad IMPRESSION: unit=$adUnitId")
                     }
@@ -980,11 +1083,11 @@ fun AdMobNativeSponsoredCard(
                     override fun onAdClicked() {
                         Log.w(ZEROX_ADS_TAG, "Native ad CLICKED: unit=$adUnitId")
                     }
-                })
-                .build()
-            adLoader.loadAd(adManager.buildAdRequest())
+                }
+            )
         } catch (t: Throwable) {
             inFlightStartedElapsedMs = 0L
+            inFlightKey = null
             val msg = "Env note: ${t.message ?: "Native AdLoader unavailable"}"
             Log.e(ZEROX_ADS_TAG, "Native ad load error: $msg", t)
             nativeStatus = AdLoadStatus.FAILED
@@ -1028,8 +1131,8 @@ fun AdMobNativeSponsoredCard(
         }
     }
 
-    LaunchedEffect(nativeStatus, isLifecycleStarted, inFlightKey, inFlightStartedElapsedMs) {
-        if (nativeStatus != AdLoadStatus.LOADING || !isLifecycleStarted || isDisposed.get()) {
+    LaunchedEffect(nativeStatus, isLifecycleStarted, canShow, inFlightKey, inFlightStartedElapsedMs) {
+        if (nativeStatus != AdLoadStatus.LOADING || !isLifecycleStarted || !canShow || isDisposed.get()) {
             return@LaunchedEffect
         }
         val watchedToken = nativeRequestTracker.currentToken()
@@ -1234,5 +1337,9 @@ private fun bindNativeAd(nativeAdView: NativeAdView, nativeAd: NativeAd) {
         text = nativeAd.callToAction.orEmpty()
         visibility = if (nativeAd.callToAction.isNullOrBlank()) View.GONE else View.VISIBLE
     }
-    nativeAdView.setNativeAd(nativeAd)
+    try {
+        nativeAdView.setNativeAd(nativeAd)
+    } catch (t: Throwable) {
+        Log.w(ZEROX_ADS_TAG, "NativeAdView setNativeAd skipped: ${t.message}")
+    }
 }

@@ -40,6 +40,7 @@ fun NetworkScreen(
     onClearHistory: () -> Unit = {},
     isPremium: Boolean = false,
     isAutopilotActive: Boolean = false,
+    isBenchmarking: Boolean = false,
     thermalSeverity: ProtectionSeverity = ProtectionSeverity.SAFE,
     adManager: AdManager = GoogleAdMobManager,
     onBackClick: (() -> Unit)? = null
@@ -50,8 +51,9 @@ fun NetworkScreen(
 
     val networkVisibility = AdVisibilityContext(
         location = AdScreenLocation.NETWORK_TOOLS,
-        isGamingSessionActive = isAutopilotActive,
+        isGamingSessionActive = isBenchmarking || isAutopilotActive,
         isAutopilotSessionActive = isAutopilotActive,
+        isBenchmarking = isBenchmarking,
         isSpeedTesting = isSpeedTesting,
         thermalSeverity = thermalSeverity
     )
