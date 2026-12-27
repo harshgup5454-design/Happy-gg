@@ -6,9 +6,11 @@ import android.graphics.Typeface
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button as AndroidButton
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -58,6 +60,31 @@ private const val BACKGROUND_REFRESH_RESUME_THRESHOLD_MS = 60_000L
  * without modifying screen signatures or creating a competing ad suppression system.
  */
 val LocalAdOverlaySuppressed = compositionLocalOf { false }
+
+private class BannerTouchGateContainer(
+    context: Context,
+    val adView: AdView
+) : FrameLayout(context) {
+    var allowTouches: Boolean = false
+
+    init {
+        layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        addView(
+            adView,
+            LayoutParams(
+                LayoutParams.MATCH_PARENT,
+                LayoutParams.WRAP_CONTENT
+            )
+        )
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
+        return if (allowTouches) super.dispatchTouchEvent(ev) else false
+    }
+}
 
 internal fun <T> resolveLoadedNativeAdForState(
     isDisposed: AtomicBoolean,
@@ -735,7 +762,7 @@ fun AdMobAdaptiveBannerSlot(
                         factory = { ctx ->
                             try {
                                 val adaptiveSize = AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(ctx, adaptiveWidthDp)
-                                AdView(ctx).apply {
+                                val bannerAdView = AdView(ctx).apply {
                                     layoutParams = ViewGroup.LayoutParams(
                                         ViewGroup.LayoutParams.MATCH_PARENT,
                                         ViewGroup.LayoutParams.WRAP_CONTENT
@@ -881,6 +908,11 @@ fun AdMobAdaptiveBannerSlot(
                                         Log.w(ZEROX_ADS_TAG, "Banner waiting for MobileAds init: location=${visibilityContext.location}")
                                     }
                                 }
+                                BannerTouchGateContainer(ctx, bannerAdView).apply {
+                                    visibility = if (shouldMeasureAdView) View.VISIBLE else View.GONE
+                                    alpha = if (isBannerVisible) 1f else 0f
+                                    allowTouches = isBannerVisible
+                                }
                             } catch (t: Throwable) {
                                 inFlightStartedElapsedMs = 0L
                                 isRefreshInFlight = false
@@ -894,38 +926,61 @@ fun AdMobAdaptiveBannerSlot(
                                     status = AdLoadStatus.FAILED,
                                     errorMessage = errStr
                                 )
-                                android.widget.FrameLayout(ctx)
+                                FrameLayout(ctx)
                             }
                         },
-                        update = { view ->
+                        update = { host ->
                             val targetVisibility = if (shouldMeasureAdView) View.VISIBLE else View.GONE
-                            val currentEpoch = layoutSyncEpoch
-                            val visibilityChanged = view.visibility != targetVisibility
-                            if (visibilityChanged) {
-                                view.visibility = targetVisibility
-                            }
                             val targetAlpha = if (isBannerVisible) 1f else 0f
-                            if (view.alpha != targetAlpha) {
-                                view.alpha = targetAlpha
+                            val currentEpoch = layoutSyncEpoch
+                            val innerAdView = (host as? BannerTouchGateContainer)?.adView
+                            val visibilityChanged = host.visibility != targetVisibility ||
+                                (innerAdView != null && innerAdView.visibility != targetVisibility)
+                            if (host.visibility != targetVisibility) {
+                                host.visibility = targetVisibility
                             }
-                            view.isClickable = isBannerVisible
-                            view.isFocusable = isBannerVisible
-                            view.descendantFocusability = if (isBannerVisible) {
+                            if (host.alpha != targetAlpha) {
+                                host.alpha = targetAlpha
+                            }
+                            if (host is BannerTouchGateContainer) {
+                                host.allowTouches = isBannerVisible
+                            }
+                            host.isClickable = isBannerVisible
+                            host.isFocusable = isBannerVisible
+                            host.descendantFocusability = if (isBannerVisible) {
                                 ViewGroup.FOCUS_AFTER_DESCENDANTS
                             } else {
                                 ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                            }
+                            innerAdView?.let { adView ->
+                                if (adView.visibility != targetVisibility) {
+                                    adView.visibility = targetVisibility
+                                }
+                                if (adView.alpha != targetAlpha) {
+                                    adView.alpha = targetAlpha
+                                }
+                                adView.isClickable = isBannerVisible
+                                adView.isFocusable = isBannerVisible
+                                adView.descendantFocusability = if (isBannerVisible) {
+                                    ViewGroup.FOCUS_AFTER_DESCENDANTS
+                                } else {
+                                    ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                                }
                             }
                             if (targetVisibility == View.VISIBLE &&
                                 (visibilityChanged || currentEpoch != appliedLayoutEpoch[0])
                             ) {
                                 appliedLayoutEpoch[0] = currentEpoch
-                                view.requestLayout()
-                                view.invalidate()
+                                host.requestLayout()
+                                host.invalidate()
+                                innerAdView?.requestLayout()
+                                innerAdView?.invalidate()
                             }
                         },
-                        onRelease = { view ->
-                            if (view is AdView) {
-                                destroyBannerOnce(view)
+                        onRelease = { host ->
+                            val viewToDestroy = (host as? BannerTouchGateContainer)?.adView ?: (host as? AdView)
+                            if (viewToDestroy != null) {
+                                destroyBannerOnce(viewToDestroy)
                             }
                         },
                         modifier = Modifier
