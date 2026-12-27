@@ -55,7 +55,10 @@ fun NetworkScreen(
         isAutopilotSessionActive = isAutopilotActive,
         isBenchmarking = isBenchmarking,
         isSpeedTesting = isSpeedTesting,
-        thermalSeverity = thermalSeverity
+        thermalSeverity = resolveAdThermalSeverity(
+            overallSeverity = thermalSeverity,
+            isHeavyWorkloadActive = isBenchmarking || isAutopilotActive || isSpeedTesting
+        )
     )
 
     GameBoostAppBackground {

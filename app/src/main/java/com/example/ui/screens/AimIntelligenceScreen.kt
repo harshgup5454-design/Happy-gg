@@ -752,7 +752,10 @@ fun AimTrainerMiniGameSection(
         isAutopilotSessionActive = isAutopilotActive,
         isBenchmarking = isBenchmarking,
         isAimTrainingActive = isPlaying,
-        thermalSeverity = thermalSeverity
+        thermalSeverity = resolveAdThermalSeverity(
+            overallSeverity = thermalSeverity,
+            isHeavyWorkloadActive = isBenchmarking || isAutopilotActive || isPlaying
+        )
     )
 
     val density = LocalDensity.current

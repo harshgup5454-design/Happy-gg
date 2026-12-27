@@ -60,7 +60,10 @@ fun BenchmarkLabScreen(
         isAutopilotSessionActive = isAutopilotActive,
         isBenchmarking = isBenchmarking || isLabRunning,
         isLabRunning = isLabRunning,
-        thermalSeverity = thermalSeverity
+        thermalSeverity = resolveAdThermalSeverity(
+            overallSeverity = thermalSeverity,
+            isHeavyWorkloadActive = isBenchmarking || isAutopilotActive || isLabRunning
+        )
     )
 
     GameBoostAppBackground {

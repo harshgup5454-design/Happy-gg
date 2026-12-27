@@ -65,7 +65,10 @@ fun ToolsHubScreen(
         isGamingSessionActive = isGamingSessionActive || isAutopilotActive,
         isAutopilotSessionActive = isAutopilotActive,
         isBenchmarking = isGamingSessionActive,
-        thermalSeverity = thermalSeverity
+        thermalSeverity = resolveAdThermalSeverity(
+            overallSeverity = thermalSeverity,
+            isHeavyWorkloadActive = isGamingSessionActive || isAutopilotActive
+        )
     )
 
     GameBoostAppBackground {

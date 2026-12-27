@@ -31,6 +31,7 @@ import com.example.ads.AdManager
 import com.example.ads.AdScreenLocation
 import com.example.ads.AdVisibilityContext
 import com.example.ads.GoogleAdMobManager
+import com.example.ads.resolveAdThermalSeverity
 import com.example.data.BenchmarkLabRunResult
 import com.example.data.BenchmarkSessionReport
 import com.example.data.DeviceIqReport
@@ -129,7 +130,10 @@ fun ReportsScreen(
         isBenchmarking = isBenchmarking,
         isScanning = isScanning,
         hasWarningOrErrorDialog = showStopDialog,
-        thermalSeverity = protectionStatus.overallSeverity
+        thermalSeverity = resolveAdThermalSeverity(
+            overallSeverity = protectionStatus.overallSeverity,
+            isHeavyWorkloadActive = isBenchmarking || isAutopilotActive || isScanning
+        )
     )
     val reportsBannerVisibility = nativeAdVisibility.copy(location = AdScreenLocation.REPORTS_BANNER)
 

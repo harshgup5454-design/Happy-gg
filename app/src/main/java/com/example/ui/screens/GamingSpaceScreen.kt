@@ -94,7 +94,10 @@ fun GamingSpaceScreen(
         isAutopilotSessionActive = isAutopilotActive,
         isBenchmarking = isBenchmarking,
         isPermissionOrLoadingActive = isLoadingApps,
-        thermalSeverity = thermalSeverity
+        thermalSeverity = resolveAdThermalSeverity(
+            overallSeverity = thermalSeverity,
+            isHeavyWorkloadActive = isBenchmarking || isAutopilotActive
+        )
     )
 
     GameBoostAppBackground {

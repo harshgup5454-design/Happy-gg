@@ -92,6 +92,15 @@ data class AdVisibilityContext(
     val thermalSeverity: ProtectionSeverity = ProtectionSeverity.SAFE
 )
 
+fun resolveAdThermalSeverity(
+    overallSeverity: ProtectionSeverity,
+    isHeavyWorkloadActive: Boolean = false
+): ProtectionSeverity = when {
+    overallSeverity == ProtectionSeverity.CRITICAL -> ProtectionSeverity.CRITICAL
+    isHeavyWorkloadActive && overallSeverity == ProtectionSeverity.WARNING -> ProtectionSeverity.WARNING
+    else -> ProtectionSeverity.SAFE
+}
+
 enum class AdLoadStatus {
     IDLE,
     LOADING,

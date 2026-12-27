@@ -104,7 +104,10 @@ fun ScanScreen(
         isAutopilotSessionActive = isAutopilotActive,
         isBenchmarking = isBenchmarking,
         isScanning = isScanning,
-        thermalSeverity = thermalSeverity
+        thermalSeverity = resolveAdThermalSeverity(
+            overallSeverity = thermalSeverity,
+            isHeavyWorkloadActive = isBenchmarking || isAutopilotActive || isScanning
+        )
     )
 
     GameBoostAppBackground {

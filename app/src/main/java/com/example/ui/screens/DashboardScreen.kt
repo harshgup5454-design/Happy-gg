@@ -46,6 +46,7 @@ import com.example.ads.AdManager
 import com.example.ads.AdScreenLocation
 import com.example.ads.AdVisibilityContext
 import com.example.ads.GoogleAdMobManager
+import com.example.ads.resolveAdThermalSeverity
 import com.example.data.*
 import com.example.service.GamingOverlayService
 import com.example.smartgaming.AutopilotState
@@ -185,7 +186,10 @@ fun DashboardScreen(
         isAutopilotSessionActive = autopilotState.isSessionActive,
         isBenchmarking = isBenchmarking,
         isScanning = isScanning,
-        thermalSeverity = protectionStatus.overallSeverity
+        thermalSeverity = resolveAdThermalSeverity(
+            overallSeverity = protectionStatus.overallSeverity,
+            isHeavyWorkloadActive = isBenchmarking || autopilotState.isSessionActive || isScanning
+        )
     )
 
     val dashboardListState = rememberLazyListState()

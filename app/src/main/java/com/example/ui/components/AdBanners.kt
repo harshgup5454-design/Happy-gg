@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
@@ -205,6 +206,20 @@ fun AdMobAdaptiveBannerSlot(
             destroyedViews = destroyedBannerViews,
             onCleared = { cleared -> if (activeAdView === cleared) activeAdView = null }
         )
+    }
+
+    fun prepareBannerViewForRequest(view: AdView) {
+        try {
+            if (view.visibility != View.VISIBLE) {
+                view.visibility = View.VISIBLE
+            }
+            if (isLifecycleStarted && canShow) {
+                view.resume()
+            }
+            layoutSyncEpoch += 1
+            view.requestLayout()
+            view.invalidate()
+        } catch (_: Throwable) {}
     }
 
     fun tryResetRetryForRecovery(
@@ -452,6 +467,7 @@ fun AdMobAdaptiveBannerSlot(
             isRefreshInFlight = true
             inFlightStartedElapsedMs = android.os.SystemClock.elapsedRealtime()
             requestTracker.beginRequest()
+            prepareBannerViewForRequest(currentView)
             Log.w(ZEROX_ADS_TAG, "Banner recovery refresh start: location=${visibilityContext.location}, unit=$adUnitId")
             adManager.loadBannerAd(currentView)
             return@LaunchedEffect
@@ -462,6 +478,7 @@ fun AdMobAdaptiveBannerSlot(
             inFlightStartedElapsedMs = android.os.SystemClock.elapsedRealtime()
             localLoadStatus = AdLoadStatus.LOADING
             requestTracker.beginRequest()
+            prepareBannerViewForRequest(currentView)
             Log.w(ZEROX_ADS_TAG, "Banner request start: location=${visibilityContext.location}, unit=$adUnitId, testMode=${AdMobConfig.IS_TEST_MODE}")
             adManager.recordBannerStatus(
                 location = visibilityContext.location,
@@ -523,12 +540,14 @@ fun AdMobAdaptiveBannerSlot(
                 isRefreshInFlight = true
                 inFlightStartedElapsedMs = android.os.SystemClock.elapsedRealtime()
                 requestTracker.beginRequest()
+                prepareBannerViewForRequest(viewToReload)
                 Log.w(ZEROX_ADS_TAG, "Banner background refresh retry #$consecutiveFailures: location=${visibilityContext.location}, unit=$adUnitId")
                 adManager.loadBannerAd(viewToReload)
             } else {
                 inFlightStartedElapsedMs = android.os.SystemClock.elapsedRealtime()
                 localLoadStatus = AdLoadStatus.LOADING
                 requestTracker.beginRequest()
+                prepareBannerViewForRequest(viewToReload)
                 Log.w(ZEROX_ADS_TAG, "Banner retry #$consecutiveFailures: location=${visibilityContext.location}, unit=$adUnitId")
                 adManager.recordBannerStatus(
                     location = visibilityContext.location,
@@ -632,6 +651,12 @@ fun AdMobAdaptiveBannerSlot(
                 .border(1.dp, SurfaceTitaniumBorderBright.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
                 .background(Color(0xFF060A14))
                 .testTag(testTagName)
+        } else if (shouldMeasureAdView) {
+            // Keep pre-load RenderNode unclipped so Chromium/AdMob WebView finishes layout & paint
+            // while remaining visually invisible (alpha = 0f) and occupying 0dp height.
+            Modifier
+                .fillMaxWidth()
+                .graphicsLayer { alpha = 0f }
         } else {
             Modifier
                 .fillMaxWidth()
@@ -658,7 +683,7 @@ fun AdMobAdaptiveBannerSlot(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clipToBounds()
+                .then(if (isBannerVisible || !shouldMeasureAdView) Modifier.clipToBounds() else Modifier)
                 .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -699,7 +724,7 @@ fun AdMobAdaptiveBannerSlot(
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clipToBounds()
+                    .then(if (isBannerVisible || !shouldMeasureAdView) Modifier.clipToBounds() else Modifier)
             ) {
                 val measuredWidthDp = maxWidth.value.toInt().takeIf { it >= 220 }
                 val adaptiveWidthDp = adManager.computeAnchoredAdaptiveWidthDp(context, measuredWidthDp)
@@ -790,13 +815,17 @@ fun AdMobAdaptiveBannerSlot(
                                                 "Banner FAILED: location=${visibilityContext.location}, unit=$adUnitId, code=${adError.code}, domain=${adError.domain}, msg=${adError.message}, resp=${adError.responseInfo}, passiveAutoRefresh=$isPassiveAutoRefreshFailure, explicitRefresh=$wasExplicitRefreshInFlight"
                                             )
                                             lastErrorCode = adError.code
-                                            consecutiveFailures += 1
                                             if (adError.code == AdRequest.ERROR_CODE_NETWORK_ERROR) {
                                                 adManager.refreshNetworkStatus(context)
                                             }
                                             if (isPassiveAutoRefreshFailure) {
-                                                // Keep the currently loaded banner visible while scheduling bounded recovery
-                                                hasBackgroundRefreshFailure = true
+                                                // Passive NO_FILL from GMA SDK's own auto-refresh preserves the live banner
+                                                // and GMA will auto-refresh again naturally (~60s) without burning our manual retry budget.
+                                                val isPassiveNoFill = adError.code == AdRequest.ERROR_CODE_NO_FILL
+                                                if (!isPassiveNoFill) {
+                                                    consecutiveFailures += 1
+                                                    hasBackgroundRefreshFailure = true
+                                                }
                                                 adManager.recordBannerRefreshOutcome(
                                                     location = visibilityContext.location,
                                                     isSuccess = false,
@@ -805,6 +834,7 @@ fun AdMobAdaptiveBannerSlot(
                                                 )
                                             } else if (wasExplicitRefreshInFlight) {
                                                 // Explicit recovery refresh failed -> collapse container so a stale/empty view never stays on screen
+                                                consecutiveFailures += 1
                                                 hasEverLoadedAd = false
                                                 hasBackgroundRefreshFailure = false
                                                 localLoadStatus = classifiedStatus
@@ -816,6 +846,7 @@ fun AdMobAdaptiveBannerSlot(
                                                     collapseLoadedOnFailure = true
                                                 )
                                             } else {
+                                                consecutiveFailures += 1
                                                 localLoadStatus = classifiedStatus
                                                 adManager.recordBannerStatus(
                                                     location = visibilityContext.location,
@@ -873,6 +904,17 @@ fun AdMobAdaptiveBannerSlot(
                             if (visibilityChanged) {
                                 view.visibility = targetVisibility
                             }
+                            val targetAlpha = if (isBannerVisible) 1f else 0f
+                            if (view.alpha != targetAlpha) {
+                                view.alpha = targetAlpha
+                            }
+                            view.isClickable = isBannerVisible
+                            view.isFocusable = isBannerVisible
+                            view.descendantFocusability = if (isBannerVisible) {
+                                ViewGroup.FOCUS_AFTER_DESCENDANTS
+                            } else {
+                                ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                            }
                             if (targetVisibility == View.VISIBLE &&
                                 (visibilityChanged || currentEpoch != appliedLayoutEpoch[0])
                             ) {
@@ -889,7 +931,7 @@ fun AdMobAdaptiveBannerSlot(
                         modifier = Modifier
                             .fillMaxWidth()
                             .wrapContentHeight()
-                            .clipToBounds()
+                            .then(if (isBannerVisible || !shouldMeasureAdView) Modifier.clipToBounds() else Modifier)
                     )
                 }
             }
@@ -914,7 +956,7 @@ fun ZeroXAdBannerDock(
         color = if (isSlotVisible) Color(0xFF050811) else Color.Transparent,
         modifier = modifier
             .fillMaxWidth()
-            .clipToBounds()
+            .then(if (isSlotVisible) Modifier.clipToBounds() else Modifier)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             if (isSlotVisible) {
