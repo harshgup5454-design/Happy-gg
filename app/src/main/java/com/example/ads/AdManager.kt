@@ -222,7 +222,8 @@ interface AdManager {
         location: AdScreenLocation,
         isSuccess: Boolean,
         errorMessage: String? = null,
-        errorCode: Int? = null
+        errorCode: Int? = null,
+        collapseLoadedOnFailure: Boolean = false
     ) {}
 
     fun recordNativeStatus(
@@ -526,11 +527,13 @@ open class DefaultAdManager(
         location: AdScreenLocation,
         isSuccess: Boolean,
         errorMessage: String?,
-        errorCode: Int?
+        errorCode: Int?,
+        collapseLoadedOnFailure: Boolean
     ) {
         _adState.update { current ->
             val existingDiag = current.diagnosticsFor(location)
             val isNoFill = !isSuccess && errorCode == AdRequest.ERROR_CODE_NO_FILL
+            val failedStatus = if (isNoFill) AdLoadStatus.NO_FILL else AdLoadStatus.FAILED
             val updatedDiag = if (isSuccess) {
                 existingDiag.copy(
                     status = AdLoadStatus.LOADED,
@@ -541,8 +544,13 @@ open class DefaultAdManager(
                 )
             } else {
                 existingDiag.copy(
-                    // Keep the displayed placement status as LOADED while the previously loaded ad remains on screen
-                    status = if (existingDiag.status == AdLoadStatus.LOADED) AdLoadStatus.LOADED else if (isNoFill) AdLoadStatus.NO_FILL else AdLoadStatus.FAILED,
+                    // Preserve LOADED status only on the initial passive auto-refresh failure;
+                    // collapse to NO_FILL/FAILED when an explicit recovery refresh also fails.
+                    status = if (!collapseLoadedOnFailure && existingDiag.status == AdLoadStatus.LOADED) {
+                        AdLoadStatus.LOADED
+                    } else {
+                        failedStatus
+                    },
                     requestsCount = existingDiag.requestsCount + 1,
                     noFillCount = if (isNoFill) existingDiag.noFillCount + 1 else existingDiag.noFillCount,
                     failedCount = if (!isNoFill) existingDiag.failedCount + 1 else existingDiag.failedCount,
@@ -553,8 +561,16 @@ open class DefaultAdManager(
             }
 
             current.copy(
-                homeBannerStatus = if (location == AdScreenLocation.HOME_DASHBOARD && isSuccess) AdLoadStatus.LOADED else current.homeBannerStatus,
-                reportsBannerStatus = if (location == AdScreenLocation.REPORTS_BANNER && isSuccess) AdLoadStatus.LOADED else current.reportsBannerStatus,
+                homeBannerStatus = if (location == AdScreenLocation.HOME_DASHBOARD && (isSuccess || collapseLoadedOnFailure)) {
+                    updatedDiag.status
+                } else {
+                    current.homeBannerStatus
+                },
+                reportsBannerStatus = if (location == AdScreenLocation.REPORTS_BANNER && (isSuccess || collapseLoadedOnFailure)) {
+                    updatedDiag.status
+                } else {
+                    current.reportsBannerStatus
+                },
                 lastBannerLocation = location,
                 lastBannerStatus = updatedDiag.status,
                 totalRequestsCount = current.totalRequestsCount + 1,
@@ -704,9 +720,14 @@ internal object AdRetryPolicy {
         errorCode: Int?,
         hasLiveLoadedAd: Boolean,
         hasBackgroundRefreshFailure: Boolean = false,
-        isStaleInFlight: Boolean = false
+        isStaleInFlight: Boolean = false,
+        forceRefreshAfterLongPause: Boolean = false
     ): Boolean {
-        if (hasLiveLoadedAd) return hasBackgroundRefreshFailure && isRetryableErrorCode(errorCode)
+        if (hasLiveLoadedAd) {
+            if (isStaleInFlight) return true
+            if (forceRefreshAfterLongPause) return true
+            return hasBackgroundRefreshFailure && isRetryableErrorCode(errorCode)
+        }
         if (status == AdLoadStatus.LOADING) return isStaleInFlight
         if (status != AdLoadStatus.NO_FILL && status != AdLoadStatus.FAILED) return false
         return isRetryableErrorCode(errorCode)
