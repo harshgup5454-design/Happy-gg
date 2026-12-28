@@ -62,7 +62,7 @@ fun BenchmarkLabScreen(
         isLabRunning = isLabRunning,
         thermalSeverity = resolveAdThermalSeverity(
             overallSeverity = thermalSeverity,
-            isHeavyWorkloadActive = isBenchmarking || isAutopilotActive || isLabRunning
+            isHeavyWorkloadActive = isLabRunning
         )
     )
 

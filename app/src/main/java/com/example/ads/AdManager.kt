@@ -79,6 +79,8 @@ enum class AdScreenLocation {
 
 data class AdVisibilityContext(
     val location: AdScreenLocation,
+    val isAppInForeground: Boolean = true,
+    val isAnotherAppInForeground: Boolean = false,
     val isOverlayOpen: Boolean = false,
     val isGamingSessionActive: Boolean = false,
     val isAutopilotSessionActive: Boolean = false,
@@ -165,6 +167,8 @@ data class AdManagerState(
     val lastAdError: String? = null,
     val lastSuppressionReason: String? = null,
     val recoveryEpoch: Int = 0,
+    val isAppInForeground: Boolean = true,
+    val isAnotherAppInForeground: Boolean = false,
     val placementDiagnostics: Map<AdScreenLocation, AdPlacementDiagnostics> = emptyMap()
 ) {
     fun diagnosticsFor(location: AdScreenLocation): AdPlacementDiagnostics {
@@ -246,6 +250,8 @@ interface AdManager {
     fun recordPlacementSuppression(location: AdScreenLocation, reason: String?) {
         recordSuppressionReason(reason)
     }
+
+    fun setAppForeground(inForeground: Boolean, anotherAppInForeground: Boolean = !inForeground) {}
 }
 
 open class DefaultAdManager(
@@ -262,10 +268,34 @@ open class DefaultAdManager(
     override fun canDisplayAds(visibilityContext: AdVisibilityContext): Boolean =
         explainCannotDisplayReason(visibilityContext) == null
 
+    override fun setAppForeground(inForeground: Boolean, anotherAppInForeground: Boolean) {
+        val prev = _adState.value
+        val nextOtherApp = if (inForeground) false else anotherAppInForeground
+        if (prev.isAppInForeground == inForeground && prev.isAnotherAppInForeground == nextOtherApp) {
+            return
+        }
+        Log.i(
+            "ZeroXAds",
+            "App foreground changed: inForeground=$inForeground, anotherAppInForeground=$nextOtherApp"
+        )
+        _adState.update { current ->
+            current.copy(
+                isAppInForeground = inForeground,
+                isAnotherAppInForeground = nextOtherApp
+            )
+        }
+    }
+
     override fun explainCannotDisplayReason(visibilityContext: AdVisibilityContext): String? {
         val state = _adState.value
         if (!state.canRequestAds) return "CONSENT_NOT_READY (${state.consentStatusMessage})"
         if (!state.isNetworkAvailable) return "OFFLINE (no active internet network)"
+        if (!state.isAppInForeground || !visibilityContext.isAppInForeground) {
+            return "APP_NOT_IN_FOREGROUND"
+        }
+        if (state.isAnotherAppInForeground || visibilityContext.isAnotherAppInForeground) {
+            return "OTHER_APP_IN_FOREGROUND"
+        }
 
         if (visibilityContext.location == AdScreenLocation.REPORTS_NATIVE_SPONSORED && isProEntitlementActive()) {
             return "PRO_ENTITLED (native sponsored hidden)"
@@ -287,10 +317,8 @@ open class DefaultAdManager(
         }
         if (!isAllowedLocation) return "DISALLOWED_LOCATION (${visibilityContext.location})"
 
-        if (visibilityContext.isOverlayOpen) return "OVERLAY_OR_SLIDER_OPEN"
-        if (visibilityContext.isGamingSessionActive) return "GAMING_SESSION_ACTIVE"
-        if (visibilityContext.isAutopilotSessionActive) return "AUTOPILOT_SESSION_ACTIVE"
-        if (visibilityContext.isBenchmarking) return "BENCHMARKING_ACTIVE"
+        // Game Mode, Gaming Slider, Floating Overlay handle/HUD, and Smart Mode selection
+        // never suppress in-app ads while ZeroX Boost itself is in the foreground.
         if (visibilityContext.isScanning) return "SCANNING_ACTIVE"
         if (visibilityContext.isLabRunning) return "LAB_RUNNING"
         if (visibilityContext.isSpeedTesting) return "SPEED_TEST_ACTIVE"
@@ -451,7 +479,7 @@ open class DefaultAdManager(
                 }
             )
         }
-        if (reconnected && prev.canRequestAds && !prev.isSdkInitialized) {
+        if (reconnected && prev.canRequestAds && !prev.isSdkInitialized && prev.isAppInForeground) {
             initializeMobileAdsIfPermitted(context.applicationContext, forceRetry = true)
         }
         return online

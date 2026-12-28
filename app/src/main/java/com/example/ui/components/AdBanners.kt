@@ -146,10 +146,13 @@ fun AdMobAdaptiveBannerSlot(
         adManager.refreshNetworkStatus(context)
     }
 
-    val isOverlaySuppressed = LocalAdOverlaySuppressed.current
-    val effectiveVisibilityContext = remember(visibilityContext, isOverlaySuppressed) {
-        if (isOverlaySuppressed && !visibilityContext.isOverlayOpen) {
-            visibilityContext.copy(isOverlayOpen = true)
+    var isLifecycleStarted by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    var previousNetworkAvailable by remember { mutableStateOf(adState.isNetworkAvailable) }
+    val effectiveVisibilityContext = remember(visibilityContext, isLifecycleStarted) {
+        if (!isLifecycleStarted && visibilityContext.isAppInForeground) {
+            visibilityContext.copy(isAppInForeground = false)
         } else {
             visibilityContext
         }
@@ -165,6 +168,8 @@ fun AdMobAdaptiveBannerSlot(
             adManager.recordPlacementSuppression(visibilityContext.location, suppressionReason)
             if (suppressionReason != null) {
                 Log.w(ZEROX_ADS_TAG, "Banner suppressed: location=${visibilityContext.location}, reason=$suppressionReason")
+            } else {
+                Log.i(ZEROX_ADS_TAG, "Banner eligible: location=${visibilityContext.location}")
             }
         }
     }
@@ -210,14 +215,13 @@ fun AdMobAdaptiveBannerSlot(
     var lastRecoveryResetElapsedMs by remember(adUnitId, visibilityContext.location) {
         mutableLongStateOf(0L)
     }
+    var pendingLongPauseRefreshOnResume by remember(adUnitId, visibilityContext.location) {
+        mutableStateOf(false)
+    }
     var layoutSyncEpoch by remember(adUnitId, visibilityContext.location) {
         mutableIntStateOf(0)
     }
     var activeAdView by remember(adUnitId) { mutableStateOf<AdView?>(null) }
-    var isLifecycleStarted by remember(lifecycleOwner) {
-        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
-    }
-    var previousNetworkAvailable by remember { mutableStateOf(adState.isNetworkAvailable) }
     var previousCanShow by remember { mutableStateOf(canShow) }
     var previousRecoveryEpoch by remember { mutableIntStateOf(adState.recoveryEpoch) }
     val requestTracker = remember(adUnitId, visibilityContext.location) { AdRequestOutcomeTracker() }
@@ -377,7 +381,13 @@ fun AdMobAdaptiveBannerSlot(
         val becameEligible = !previousCanShow && canShow
         previousCanShow = canShow
         if (becameEligible) {
-            tryResetRetryForRecovery("suppression cleared", bypassCooldown = true)
+            val forceLongPause = pendingLongPauseRefreshOnResume
+            pendingLongPauseRefreshOnResume = false
+            tryResetRetryForRecovery(
+                triggerName = "suppression cleared",
+                bypassCooldown = true,
+                forceRefreshIfStaleLoaded = forceLongPause
+            )
         }
     }
 
@@ -408,6 +418,9 @@ fun AdMobAdaptiveBannerSlot(
                         wasPaused && (now - pausedAt) >= BACKGROUND_REFRESH_RESUME_THRESHOLD_MS
                     if (latestCanShow && adView != null && !destroyedBannerViews.contains(adView)) {
                         try {
+                            if (localLoadStatus == AdLoadStatus.LOADED) {
+                                adView.visibility = View.VISIBLE
+                            }
                             adView.resume()
                             layoutSyncEpoch += 1
                             adView.requestLayout()
@@ -415,7 +428,10 @@ fun AdMobAdaptiveBannerSlot(
                         } catch (_: Throwable) {}
                     }
                     if (latestCanShow) {
+                        pendingLongPauseRefreshOnResume = false
                         latestTryReset("ON_RESUME", wasPaused, isLongBackgroundPause)
+                    } else if (isLongBackgroundPause) {
+                        pendingLongPauseRefreshOnResume = true
                     }
                 }
                 Lifecycle.Event.ON_PAUSE -> {
@@ -1059,10 +1075,13 @@ fun AdMobNativeSponsoredCard(
         adManager.refreshNetworkStatus(context)
     }
 
-    val isOverlaySuppressed = LocalAdOverlaySuppressed.current
-    val effectiveVisibilityContext = remember(visibilityContext, isOverlaySuppressed) {
-        if (isOverlaySuppressed && !visibilityContext.isOverlayOpen) {
-            visibilityContext.copy(isOverlayOpen = true)
+    var isLifecycleStarted by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+    var previousNetworkAvailable by remember { mutableStateOf(adState.isNetworkAvailable) }
+    val effectiveVisibilityContext = remember(visibilityContext, isLifecycleStarted) {
+        if (!isLifecycleStarted && visibilityContext.isAppInForeground) {
+            visibilityContext.copy(isAppInForeground = false)
         } else {
             visibilityContext
         }
@@ -1077,6 +1096,8 @@ fun AdMobNativeSponsoredCard(
         adManager.recordPlacementSuppression(visibilityContext.location, suppressionReason)
         if (suppressionReason != null) {
             Log.w(ZEROX_ADS_TAG, "Native ad suppressed: reason=$suppressionReason")
+        } else {
+            Log.i(ZEROX_ADS_TAG, "Native ad eligible: location=${visibilityContext.location}")
         }
     }
 
@@ -1089,10 +1110,6 @@ fun AdMobNativeSponsoredCard(
     var inFlightStartedElapsedMs by remember(adUnitId) { mutableLongStateOf(0L) }
     var suppressedOrPausedAtElapsedMs by remember(adUnitId) { mutableLongStateOf(0L) }
     var lastRecoveryResetElapsedMs by remember(adUnitId) { mutableLongStateOf(0L) }
-    var isLifecycleStarted by remember(lifecycleOwner) {
-        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
-    }
-    var previousNetworkAvailable by remember { mutableStateOf(adState.isNetworkAvailable) }
     var previousCanShow by remember { mutableStateOf(canShow) }
     var previousRecoveryEpoch by remember { mutableIntStateOf(adState.recoveryEpoch) }
     val nativeRequestTracker = remember(adUnitId) { AdRequestOutcomeTracker() }

@@ -132,7 +132,7 @@ fun ReportsScreen(
         hasWarningOrErrorDialog = showStopDialog,
         thermalSeverity = resolveAdThermalSeverity(
             overallSeverity = protectionStatus.overallSeverity,
-            isHeavyWorkloadActive = isBenchmarking || isAutopilotActive || isScanning
+            isHeavyWorkloadActive = isScanning
         )
     )
     val reportsBannerVisibility = nativeAdVisibility.copy(location = AdScreenLocation.REPORTS_BANNER)

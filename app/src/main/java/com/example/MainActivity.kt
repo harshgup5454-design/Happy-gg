@@ -3,6 +3,7 @@ package com.example
 import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -162,18 +163,26 @@ class MainActivity : ComponentActivity() {
             return true
         }
 
+        private const val ADS_DIAGNOSTIC_TAG = "ZeroXAds"
+
+        internal fun isSystemOverlaySuppressingAds(
+            isServiceRunning: Boolean,
+            isSidebarExpanded: Boolean,
+            isSessionOwnedOverlay: Boolean,
+            isAppInForeground: Boolean = true
+        ): Boolean = !isAppInForeground && isServiceRunning && (isSidebarExpanded || isSessionOwnedOverlay)
+
         internal fun isAdSdkStartupEligible(
             isOnboardingCompleted: Boolean,
             showSplash: Boolean,
-            isGamingSessionActive: Boolean,
-            isOverlayHudRunning: Boolean,
-            isNoHudSessionActive: Boolean
+            isGamingSessionActive: Boolean = false,
+            isOverlayHudRunning: Boolean = false,
+            isNoHudSessionActive: Boolean = false,
+            isAppInForeground: Boolean = true
         ): Boolean =
             isOnboardingCompleted &&
                 !showSplash &&
-                !isGamingSessionActive &&
-                !isOverlayHudRunning &&
-                !isNoHudSessionActive
+                isAppInForeground
 
         internal enum class StartupAdAction {
             NONE,
@@ -297,8 +306,14 @@ class MainActivity : ComponentActivity() {
                 DisposableEffect(lifecycleOwner) {
                     val observer = LifecycleEventObserver { _, event ->
                         when (event) {
+                            Lifecycle.Event.ON_START -> {
+                                GamingOverlayService.setAppForeground(true)
+                                GoogleAdMobManager.setAppForeground(inForeground = true, anotherAppInForeground = false)
+                                InterstitialAdManager.onAppForegrounded()
+                            }
                             Lifecycle.Event.ON_RESUME -> {
                                 GamingOverlayService.setAppForeground(true)
+                                GoogleAdMobManager.setAppForeground(inForeground = true, anotherAppInForeground = false)
                                 PowerEfficiencyEngine.onAppLifecycleChanged(applicationContext, isBackgrounded = false)
                                 InterstitialAdManager.onAppForegrounded()
                                 GooglePlayBillingManager.onAppForegrounded()
@@ -314,7 +329,8 @@ class MainActivity : ComponentActivity() {
                                     showSplash = latestShowSplash,
                                     isGamingSessionActive = viewModel.isBenchmarking.value || viewModel.autopilotState.value.isSessionActive,
                                     isOverlayHudRunning = GamingOverlayService.isServiceRunning.value,
-                                    isNoHudSessionActive = viewModel.isNoHudSessionActive.value
+                                    isNoHudSessionActive = viewModel.isNoHudSessionActive.value,
+                                    isAppInForeground = true
                                 )
                                 val resumeAdState = GoogleAdMobManager.adState.value
                                 val resumeAdAction = resolveStartupAdAction(
@@ -357,10 +373,17 @@ class MainActivity : ComponentActivity() {
                             Lifecycle.Event.ON_PAUSE -> {
                                 hasPausedSinceInitialStart = true
                                 GamingOverlayService.setAppForeground(false)
+                                GoogleAdMobManager.setAppForeground(inForeground = false, anotherAppInForeground = true)
                                 PowerEfficiencyEngine.onAppLifecycleChanged(applicationContext, isBackgrounded = true)
                                 InterstitialAdManager.onAppBackgrounded()
                                 viewModel.stopSmartAimSensors()
                                 viewModel.releaseTransientUiCaches()
+                            }
+                            Lifecycle.Event.ON_STOP -> {
+                                GamingOverlayService.setAppForeground(false)
+                                GoogleAdMobManager.setAppForeground(inForeground = false, anotherAppInForeground = true)
+                                PowerEfficiencyEngine.onAppLifecycleChanged(applicationContext, isBackgrounded = true)
+                                InterstitialAdManager.onAppBackgrounded()
                             }
                             else -> {}
                         }
@@ -368,6 +391,7 @@ class MainActivity : ComponentActivity() {
                     lifecycleOwner.lifecycle.addObserver(observer)
                     onDispose {
                         GamingOverlayService.setAppForeground(false)
+                        GoogleAdMobManager.setAppForeground(inForeground = false, anotherAppInForeground = false)
                         PowerEfficiencyEngine.onAppLifecycleChanged(applicationContext, isBackgrounded = true)
                         InterstitialAdManager.onAppBackgrounded()
                         viewModel.stopSmartAimSensors()
@@ -398,17 +422,40 @@ class MainActivity : ComponentActivity() {
                 val isNoHudSessionActive by viewModel.isNoHudSessionActive.collectAsStateWithLifecycle()
                 val isRestoringSession by viewModel.isRestoringSession.collectAsStateWithLifecycle()
                 val isOverlayHudRunning by GamingOverlayService.isServiceRunning.collectAsStateWithLifecycle()
+                val isSystemSidebarExpanded by GamingOverlayService.isSidebarExpanded.collectAsStateWithLifecycle()
+                val isSessionOwnedOverlay by GamingOverlayService.isSessionOwnedOverlay.collectAsStateWithLifecycle()
                 val entitlement by MembershipManager.entitlement.collectAsStateWithLifecycle()
                 val adManagerState by GoogleAdMobManager.adState.collectAsStateWithLifecycle()
 
                 val isGamingSessionActive = isBenchmarking || autopilotState.isSessionActive
+                val isAppForeground = adManagerState.isAppInForeground && !adManagerState.isAnotherAppInForeground
+                val isAdOverlaySuppressed = !isAppForeground
                 val canStartAdsNow = isAdSdkStartupEligible(
                     isOnboardingCompleted = isOnboardingCompleted,
                     showSplash = showSplash,
                     isGamingSessionActive = isGamingSessionActive,
                     isOverlayHudRunning = isOverlayHudRunning,
-                    isNoHudSessionActive = isNoHudSessionActive
+                    isNoHudSessionActive = isNoHudSessionActive,
+                    isAppInForeground = isAppForeground
                 )
+                LaunchedEffect(
+                    isOnboardingCompleted,
+                    showSplash,
+                    canStartAdsNow,
+                    isAppForeground,
+                    adManagerState.isAnotherAppInForeground,
+                    isOverlayHudRunning,
+                    isSystemSidebarExpanded,
+                    isSessionOwnedOverlay,
+                    isSidebarOpen,
+                    isGamingSessionActive,
+                    isNoHudSessionActive
+                ) {
+                    Log.i(
+                        ADS_DIAGNOSTIC_TAG,
+                        "AdEligibilityState(foreground=$isAppForeground, anotherApp=${adManagerState.isAnotherAppInForeground}, onboarding=$isOnboardingCompleted, splash=$showSplash, canStartAds=$canStartAdsNow, overlayService=$isOverlayHudRunning, systemSidebarOpen=$isSystemSidebarExpanded, sessionOwnedOverlay=$isSessionOwnedOverlay, inAppSidebar=$isSidebarOpen, sessionActive=$isGamingSessionActive, noHud=$isNoHudSessionActive)"
+                    )
+                }
 
                 DisposableEffect(applicationContext) {
                     val cm = applicationContext.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
@@ -744,7 +791,7 @@ class MainActivity : ComponentActivity() {
                                             contentAlignment = Alignment.TopCenter
                                         ) {
                                             CompositionLocalProvider(
-                                                LocalAdOverlaySuppressed provides (isSidebarOpen || isOverlayHudRunning)
+                                                LocalAdOverlaySuppressed provides isAdOverlaySuppressed
                                             ) {
                                             NavHost(
                                                 navController = navController,

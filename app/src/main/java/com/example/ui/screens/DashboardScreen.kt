@@ -188,7 +188,7 @@ fun DashboardScreen(
         isScanning = isScanning,
         thermalSeverity = resolveAdThermalSeverity(
             overallSeverity = protectionStatus.overallSeverity,
-            isHeavyWorkloadActive = isBenchmarking || autopilotState.isSessionActive || isScanning
+            isHeavyWorkloadActive = isScanning
         )
     )
 

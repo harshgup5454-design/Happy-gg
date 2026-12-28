@@ -106,7 +106,7 @@ fun ScanScreen(
         isScanning = isScanning,
         thermalSeverity = resolveAdThermalSeverity(
             overallSeverity = thermalSeverity,
-            isHeavyWorkloadActive = isBenchmarking || isAutopilotActive || isScanning
+            isHeavyWorkloadActive = isScanning
         )
     )
 

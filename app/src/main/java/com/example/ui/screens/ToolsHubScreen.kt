@@ -67,7 +67,7 @@ fun ToolsHubScreen(
         isBenchmarking = isGamingSessionActive,
         thermalSeverity = resolveAdThermalSeverity(
             overallSeverity = thermalSeverity,
-            isHeavyWorkloadActive = isGamingSessionActive || isAutopilotActive
+            isHeavyWorkloadActive = false
         )
     )
 

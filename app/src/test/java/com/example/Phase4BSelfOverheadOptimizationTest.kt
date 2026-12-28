@@ -252,13 +252,14 @@ class Phase4BSelfOverheadOptimizationTest {
     }
 
     @Test
-    fun `isAdSdkStartupEligible defers ads during onboarding, splash, HUD, No-HUD, and gaming sessions`() {
-        assertFalse(MainActivity.isAdSdkStartupEligible(false, false, false, false, false))
-        assertFalse(MainActivity.isAdSdkStartupEligible(true, true, false, false, false))
-        assertFalse(MainActivity.isAdSdkStartupEligible(true, false, true, false, false))
-        assertFalse(MainActivity.isAdSdkStartupEligible(true, false, false, true, false))
-        assertFalse(MainActivity.isAdSdkStartupEligible(true, false, false, false, true))
-        assertTrue(MainActivity.isAdSdkStartupEligible(true, false, false, false, false))
+    fun `isAdSdkStartupEligible defers ads during onboarding, splash, and background while staying eligible during foreground Game Mode and HUD`() {
+        assertFalse(MainActivity.isAdSdkStartupEligible(false, false, false, false, false, isAppInForeground = true))
+        assertFalse(MainActivity.isAdSdkStartupEligible(true, true, false, false, false, isAppInForeground = true))
+        assertFalse(MainActivity.isAdSdkStartupEligible(true, false, false, false, false, isAppInForeground = false))
+        assertTrue(MainActivity.isAdSdkStartupEligible(true, false, true, false, false, isAppInForeground = true))
+        assertTrue(MainActivity.isAdSdkStartupEligible(true, false, false, true, false, isAppInForeground = true))
+        assertTrue(MainActivity.isAdSdkStartupEligible(true, false, false, false, true, isAppInForeground = true))
+        assertTrue(MainActivity.isAdSdkStartupEligible(true, false, false, false, false, isAppInForeground = true))
     }
 
     @Test

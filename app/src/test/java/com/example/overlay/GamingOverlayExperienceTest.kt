@@ -380,18 +380,27 @@ class GamingOverlayExperienceTest {
         composeRule.onNodeWithTag("dashboard_sidebar_settings_button").performClick()
         assertEquals(1, settingsClicks)
 
-        // Start gaming session -> suppresses Home banner ad immediately
+        // Start gaming session -> keeps Home banner eligible in foreground; leaving app suppresses it
         composeRule.onNodeWithTag("dashboard_lazy_column").performScrollToNode(hasTestTag("dashboard_start_gaming_button"))
         composeRule.onNodeWithTag("dashboard_start_gaming_button").performClick()
         composeRule.waitForIdle()
         assertTrue(sessionActive)
         composeRule.onNodeWithTag("dashboard_stop_gaming_button").assertIsDisplayed()
-        composeRule.onNodeWithTag("dashboard_ad_banner_slot").assertDoesNotExist()
-        assertFalse(
+        assertTrue(
             adManager.canDisplayAds(
                 AdVisibilityContext(
                     location = AdScreenLocation.HOME_DASHBOARD,
                     isGamingSessionActive = true
+                )
+            )
+        )
+        assertFalse(
+            adManager.canDisplayAds(
+                AdVisibilityContext(
+                    location = AdScreenLocation.HOME_DASHBOARD,
+                    isGamingSessionActive = true,
+                    isAppInForeground = false,
+                    isAnotherAppInForeground = true
                 )
             )
         )

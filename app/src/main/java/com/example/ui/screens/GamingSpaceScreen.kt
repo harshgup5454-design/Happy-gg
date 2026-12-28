@@ -96,7 +96,7 @@ fun GamingSpaceScreen(
         isPermissionOrLoadingActive = isLoadingApps,
         thermalSeverity = resolveAdThermalSeverity(
             overallSeverity = thermalSeverity,
-            isHeavyWorkloadActive = isBenchmarking || isAutopilotActive
+            isHeavyWorkloadActive = false
         )
     )
 

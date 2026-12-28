@@ -147,6 +147,7 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         _lastOverlayError.value = "Floating sidebar stopped due to an error ($detail)."
         _isServiceRunning.value = false
         _isSessionOwnedOverlay.value = false
+        _isSidebarExpanded.value = false
         val cleanBlock = Runnable {
             detachOverlayViewsSafely()
             stopForegroundSafely()
@@ -274,6 +275,9 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
 
         private val _isSessionOwnedOverlay = MutableStateFlow(false)
         val isSessionOwnedOverlay: StateFlow<Boolean> = _isSessionOwnedOverlay.asStateFlow()
+
+        private val _isSidebarExpanded = MutableStateFlow(false)
+        val isSidebarExpanded: StateFlow<Boolean> = _isSidebarExpanded.asStateFlow()
 
         private val _lastOverlayError = MutableStateFlow<String?>(null)
         val lastOverlayError: StateFlow<String?> = _lastOverlayError.asStateFlow()
@@ -456,6 +460,7 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
 
         fun stopOverlay(context: Context) {
             _isSessionOwnedOverlay.value = false
+            _isSidebarExpanded.value = false
             try {
                 context.stopService(Intent(context, GamingOverlayService::class.java))
             } catch (t: Throwable) {
@@ -662,6 +667,7 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
             _lastOverlayError.value = "Could not start the floating sidebar notification."
             _isServiceRunning.value = false
             _isSessionOwnedOverlay.value = false
+            _isSidebarExpanded.value = false
             stopSelf()
             return
         }
@@ -671,6 +677,7 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
             _lastOverlayError.value = "Display Over Other Apps permission is off."
             _isServiceRunning.value = false
             _isSessionOwnedOverlay.value = false
+            _isSidebarExpanded.value = false
             stopForegroundSafely()
             stopSelf()
             return
@@ -679,11 +686,13 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         if (!showOverlayTrigger()) {
             _isServiceRunning.value = false
             _isSessionOwnedOverlay.value = false
+            _isSidebarExpanded.value = false
             stopForegroundSafely()
             stopSelf()
             return
         }
 
+        _isSidebarExpanded.value = false
         _isServiceRunning.value = true
         _lastOverlayError.value = null
         if (DeviceCapabilityProbe.getCachedProfile() == null) {
@@ -742,6 +751,7 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
                 _lastOverlayError.value = "Unable to keep the floating sidebar active."
                 _isServiceRunning.value = false
                 _isSessionOwnedOverlay.value = false
+                _isSidebarExpanded.value = false
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -751,6 +761,7 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
             logEvent("SYSTEM_ALERT_WINDOW missing in onStartCommand -> stopping.")
             _isServiceRunning.value = false
             _isSessionOwnedOverlay.value = false
+            _isSidebarExpanded.value = false
             detachOverlayViewsSafely()
             stopForegroundSafely()
             stopSelf()
@@ -768,10 +779,12 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
             if (!showOverlayTrigger()) {
                 _isServiceRunning.value = false
                 _isSessionOwnedOverlay.value = false
+                _isSidebarExpanded.value = false
                 stopForegroundSafely()
                 stopSelf()
                 return START_NOT_STICKY
             }
+            _isSidebarExpanded.value = false
             _isServiceRunning.value = true
         }
 
@@ -1148,6 +1161,7 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
                         _lastOverlayError.value = "Display Over Other Apps permission was turned off."
                         _isServiceRunning.value = false
                         _isSessionOwnedOverlay.value = false
+                        _isSidebarExpanded.value = false
                         detachOverlayViewsSafely()
                         stopForegroundSafely()
                         stopSelf()
@@ -1446,14 +1460,19 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         // Resize WindowManager bounds first so Compose lays out inside full panel dimensions immediately
         updateOverlayWindowParams(open = true, compact = isCompactMode)
         isSidebarOpen = true
+        _isSidebarExpanded.value = true
         rootContainer?.updateTouchMode(open = true)
         reconcileAdaptivePolling()
     }
 
     private fun closeSidebar() {
-        if (!isSidebarOpen) return
+        if (!isSidebarOpen) {
+            _isSidebarExpanded.value = false
+            return
+        }
         logEvent("Sidebar minimized -> Collapsing to edge handle")
         isSidebarOpen = false
+        _isSidebarExpanded.value = false
         reconcileAdaptivePolling()
         rootContainer?.updateTouchMode(open = false)
         collapseWindowJob?.cancel()
@@ -1599,9 +1618,11 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
                                 logEvent("Hide HUD requested from overlay sidebar")
                                 currentSessionLifecycleListener()?.onOverlayHideHudRequested()
                                 _isSessionOwnedOverlay.value = false
+                                _isSidebarExpanded.value = false
                                 stopSelf()
                             },
                             onEndSession = {
+                                _isSidebarExpanded.value = false
                                 requestEndSession(applicationContext)
                                 stopSelf()
                             },
@@ -1724,6 +1745,7 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         _lastOverlayError.value = "Display Over Other Apps permission was turned off."
         _isServiceRunning.value = false
         _isSessionOwnedOverlay.value = false
+        _isSidebarExpanded.value = false
         detachOverlayViewsSafely()
         stopForegroundSafely()
         stopSelf()
@@ -1973,6 +1995,7 @@ class GamingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         ThermalMonitor.unregisterThermalListener(applicationContext)
         _isServiceRunning.value = false
         _isSessionOwnedOverlay.value = false
+        _isSidebarExpanded.value = false
         _verifiedForegroundPackage.value = null
         _pendingAimTrainerOnReturn.value = false
         isAimTrainerQueued = false

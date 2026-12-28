@@ -303,7 +303,10 @@ open class InterstitialAdController(
         if (!sdkState.isSdkInitialized) return InterstitialBlockReason.SDK_NOT_INITIALIZED
         if (!sdkState.isNetworkAvailable) return InterstitialBlockReason.OFFLINE
 
-        val foreground = synchronized(lock) { isAppForegrounded } && context.isAppInForeground
+        val foreground = synchronized(lock) { isAppForegrounded } &&
+            context.isAppInForeground &&
+            sdkState.isAppInForeground &&
+            !sdkState.isAnotherAppInForeground
         if (!foreground) return InterstitialBlockReason.APP_NOT_IN_FOREGROUND
 
         if (context.isOverlayHudRunning) return InterstitialBlockReason.OVERLAY_HUD_RUNNING

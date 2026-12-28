@@ -57,7 +57,7 @@ fun NetworkScreen(
         isSpeedTesting = isSpeedTesting,
         thermalSeverity = resolveAdThermalSeverity(
             overallSeverity = thermalSeverity,
-            isHeavyWorkloadActive = isBenchmarking || isAutopilotActive || isSpeedTesting
+            isHeavyWorkloadActive = isSpeedTesting
         )
     )
 

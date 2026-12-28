@@ -83,19 +83,24 @@ class AdMobManagerTest {
         assertFalse(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.SETTINGS_OR_PERMISSIONS)))
         assertFalse(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.LOADING_OR_DIALOG)))
 
-        // Forbidden active states on otherwise allowed screens
-        assertFalse(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD, isGamingSessionActive = true)))
-        assertFalse(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD, isAutopilotSessionActive = true)))
-        assertFalse(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD, isBenchmarking = true)))
+        // Game Mode, Autopilot, Benchmarking, and Gaming Slider/Overlay keep in-app ads eligible in foreground ZeroX Boost
+        assertTrue(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD, isGamingSessionActive = true)))
+        assertTrue(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD, isAutopilotSessionActive = true)))
+        assertTrue(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD, isBenchmarking = true)))
+        assertTrue(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD, isOverlayOpen = true)))
+        assertTrue(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.GAME_SPACE, isGamingSessionActive = true)))
+        assertTrue(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.GAME_SPACE, isBenchmarking = true)))
+        assertTrue(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.TOOLS_HUB, isGamingSessionActive = true)))
+        assertTrue(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.TOOLS_HUB, isAutopilotSessionActive = true)))
+        assertTrue(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.BENCHMARK_LAB, isBenchmarking = true)))
+
+        // Forbidden background / other-app / active measurement tool states on otherwise allowed screens
+        assertFalse(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD, isAppInForeground = false)))
+        assertFalse(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD, isAnotherAppInForeground = true)))
         assertFalse(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD, isScanning = true)))
-        assertFalse(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.GAME_SPACE, isGamingSessionActive = true)))
-        assertFalse(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.GAME_SPACE, isBenchmarking = true)))
         assertFalse(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.GAME_SPACE, isPermissionOrLoadingActive = true)))
-        assertFalse(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.TOOLS_HUB, isGamingSessionActive = true)))
-        assertFalse(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.TOOLS_HUB, isAutopilotSessionActive = true)))
         assertFalse(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.AIM_TRAINER, isAimTrainingActive = true)))
         assertFalse(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.BENCHMARK_LAB, isLabRunning = true)))
-        assertFalse(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.BENCHMARK_LAB, isBenchmarking = true)))
         assertFalse(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.DEVICE_DIAGNOSTICS, isScanning = true)))
         assertFalse(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.NETWORK_TOOLS, isSpeedTesting = true)))
         assertFalse(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.REPORTS_BANNER, isPermissionOrLoadingActive = true)))
@@ -103,6 +108,11 @@ class AdMobManagerTest {
         assertFalse(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD, thermalSeverity = ProtectionSeverity.WARNING)))
         assertFalse(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.REPORTS_BANNER, thermalSeverity = ProtectionSeverity.CRITICAL)))
         assertFalse(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.BENCHMARK_LAB, thermalSeverity = ProtectionSeverity.WARNING)))
+
+        manager.setAppForeground(inForeground = false, anotherAppInForeground = true)
+        assertFalse(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD)))
+        manager.setAppForeground(inForeground = true, anotherAppInForeground = false)
+        assertTrue(manager.canDisplayAds(AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD)))
     }
 
     @Test
@@ -162,8 +172,27 @@ class AdMobManagerTest {
     }
 
     @Test
-    fun testAdsHiddenDuringActiveAutopilotSessionAndInsideOverlay() {
-        val onlineFreeManager = DefaultAdManager(isProEntitlementActive = { false }).apply {
+    fun testAdsRemainEligibleDuringActiveAutopilotInForegroundAndHideWhenBackgrounded() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        @Suppress("DEPRECATION")
+        val netInfo = org.robolectric.shadows.ShadowNetworkInfo.newInstance(
+            android.net.NetworkInfo.DetailedState.CONNECTED,
+            ConnectivityManager.TYPE_WIFI,
+            0,
+            true,
+            android.net.NetworkInfo.State.CONNECTED
+        )
+        Shadows.shadowOf(cm).setActiveNetworkInfo(netInfo)
+        val caps = org.robolectric.shadows.ShadowNetworkCapabilities.newInstance()
+        Shadows.shadowOf(caps).addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        Shadows.shadowOf(cm).setNetworkCapabilities(cm.activeNetwork, caps)
+
+        val onlineFreeManager = object : DefaultAdManager(isProEntitlementActive = { false }) {
+            override fun loadBannerAd(adView: com.google.android.gms.ads.AdView) {
+                recordBannerStatus(AdScreenLocation.HOME_DASHBOARD, AdLoadStatus.LOADED)
+            }
+        }.apply {
             updateStateForTesting { it.copy(canRequestAds = true, isNetworkAvailable = true, isSdkInitialized = true) }
         }
 
@@ -181,11 +210,16 @@ class AdMobManagerTest {
             }
         }
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("dashboard_ad_banner_slot").assertIsDisplayed()
+
+        // Leaving ZeroX Boost for another app hides the banner immediately
+        onlineFreeManager.setAppForeground(inForeground = false, anotherAppInForeground = true)
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("dashboard_ad_banner_slot").assertDoesNotExist()
     }
 
     @Test
-    fun testExpandedScreensShowBannerForProWhenIdleAndHideDuringActiveTasks() {
+    fun testExpandedScreensShowBannerForProDuringGameModeAndHideWhenBackgrounded() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         @Suppress("DEPRECATION")
@@ -225,18 +259,41 @@ class AdMobManagerTest {
             }
         }
         composeTestRule.waitForIdle()
-        // Idle Pro user sees lightweight banner
         composeTestRule.onNodeWithTag("tools_hub_ad_banner_slot").assertIsDisplayed()
 
-        // Active gaming session suppresses banner immediately
+        // Active Game Mode keeps Tools banner visible inside foreground ZeroX Boost
         activeGaming.value = true
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("tools_hub_ad_banner_slot").assertIsDisplayed()
+
+        // Opening another app suppresses it immediately
+        onlineProManager.setAppForeground(inForeground = false, anotherAppInForeground = true)
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("tools_hub_ad_banner_slot").assertDoesNotExist()
     }
 
     @Test
-    fun testGameSpaceBenchmarkDiagnosticsNetworkHideAdsDuringActiveTasks() {
-        val onlineFreeManager = DefaultAdManager(isProEntitlementActive = { false }).apply {
+    fun testGameSpaceKeepsBannerEligibleDuringActiveGameModeInForeground() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        @Suppress("DEPRECATION")
+        val netInfo = org.robolectric.shadows.ShadowNetworkInfo.newInstance(
+            android.net.NetworkInfo.DetailedState.CONNECTED,
+            ConnectivityManager.TYPE_WIFI,
+            0,
+            true,
+            android.net.NetworkInfo.State.CONNECTED
+        )
+        Shadows.shadowOf(cm).setActiveNetworkInfo(netInfo)
+        val caps = org.robolectric.shadows.ShadowNetworkCapabilities.newInstance()
+        Shadows.shadowOf(caps).addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        Shadows.shadowOf(cm).setNetworkCapabilities(cm.activeNetwork, caps)
+
+        val onlineFreeManager = object : DefaultAdManager(isProEntitlementActive = { false }) {
+            override fun loadBannerAd(adView: com.google.android.gms.ads.AdView) {
+                recordBannerStatus(AdScreenLocation.GAME_SPACE, AdLoadStatus.LOADED)
+            }
+        }.apply {
             updateStateForTesting { it.copy(canRequestAds = true, isNetworkAvailable = true, isSdkInitialized = true) }
         }
 
@@ -264,7 +321,7 @@ class AdMobManagerTest {
             }
         }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("game_space_ad_banner_slot").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("game_space_ad_banner_slot").assertIsDisplayed()
     }
 
     @Test
@@ -421,8 +478,27 @@ class AdMobManagerTest {
     }
 
     @Test
-    fun testReportsHidesAdsDuringAutopilotSession() {
-        val onlineFreeManager = DefaultAdManager(isProEntitlementActive = { false }).apply {
+    fun testReportsKeepsAdsEligibleDuringAutopilotInForegroundAndHidesInBackground() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        @Suppress("DEPRECATION")
+        val netInfo = org.robolectric.shadows.ShadowNetworkInfo.newInstance(
+            android.net.NetworkInfo.DetailedState.CONNECTED,
+            ConnectivityManager.TYPE_WIFI,
+            0,
+            true,
+            android.net.NetworkInfo.State.CONNECTED
+        )
+        Shadows.shadowOf(cm).setActiveNetworkInfo(netInfo)
+        val caps = org.robolectric.shadows.ShadowNetworkCapabilities.newInstance()
+        Shadows.shadowOf(caps).addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        Shadows.shadowOf(cm).setNetworkCapabilities(cm.activeNetwork, caps)
+
+        val onlineFreeManager = object : DefaultAdManager(isProEntitlementActive = { false }) {
+            override fun loadBannerAd(adView: com.google.android.gms.ads.AdView) {
+                recordBannerStatus(AdScreenLocation.REPORTS_BANNER, AdLoadStatus.LOADED)
+            }
+        }.apply {
             updateStateForTesting { it.copy(canRequestAds = true, isNetworkAvailable = true, isSdkInitialized = true) }
         }
 
@@ -442,7 +518,10 @@ class AdMobManagerTest {
             }
         }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("reports_native_sponsored_card").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("reports_ad_banner_slot").assertIsDisplayed()
+
+        onlineFreeManager.setAppForeground(inForeground = false, anotherAppInForeground = true)
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("reports_ad_banner_slot").assertDoesNotExist()
     }
 
@@ -1188,7 +1267,7 @@ class AdMobManagerTest {
             updateStateForTesting { it.copy(canRequestAds = true, isNetworkAvailable = true, isSdkInitialized = true) }
         }
 
-        val gamingActive = androidx.compose.runtime.mutableStateOf(false)
+        val gamingActive = androidx.compose.runtime.mutableStateOf(true)
         composeTestRule.setContent {
             GameBoostTheme {
                 ToolsHubScreen(
@@ -1210,17 +1289,17 @@ class AdMobManagerTest {
         assertEquals(AdLoadStatus.LOADED, manager.adState.value.diagnosticsFor(AdScreenLocation.TOOLS_HUB).status)
         assertNull(manager.adState.value.diagnosticsFor(AdScreenLocation.TOOLS_HUB).suppressionReason)
 
-        // Temporary suppression hides slot and records placement reason without destroying the AdView
-        gamingActive.value = true
+        // Switching to another app hides slot and records APP_NOT_IN_FOREGROUND without destroying AdView
+        manager.setAppForeground(inForeground = false, anotherAppInForeground = true)
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("tools_hub_ad_banner_slot").assertDoesNotExist()
         assertEquals(
-            "GAMING_SESSION_ACTIVE",
+            "APP_NOT_IN_FOREGROUND",
             manager.adState.value.diagnosticsFor(AdScreenLocation.TOOLS_HUB).suppressionReason
         )
 
-        // Clearing suppression restores the exact same AdView with no extra request
-        gamingActive.value = false
+        // Returning to ZeroX Boost restores the exact same AdView with no extra request even with Game Mode ON
+        manager.setAppForeground(inForeground = true, anotherAppInForeground = false)
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("tools_hub_ad_banner_slot").assertIsDisplayed()
         assertNull(manager.adState.value.diagnosticsFor(AdScreenLocation.TOOLS_HUB).suppressionReason)
@@ -1371,7 +1450,7 @@ class AdMobManagerTest {
         manager.recordNativeStatus(AdLoadStatus.LOADING)
         manager.recordNativeStatus(AdLoadStatus.FAILED, "Code 2 (NETWORK_ERROR): Network error.", 2)
         manager.recordBannerStatus(AdScreenLocation.TOOLS_HUB, AdLoadStatus.LOADING)
-        manager.recordPlacementSuppression(AdScreenLocation.TOOLS_HUB, "GAMING_SESSION_ACTIVE")
+        manager.recordPlacementSuppression(AdScreenLocation.TOOLS_HUB, "APP_NOT_IN_FOREGROUND")
 
         composeTestRule.setContent {
             GameBoostTheme {

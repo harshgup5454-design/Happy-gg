@@ -2098,13 +2098,16 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
         SmartGamingManager.setAutopilotMasterEnabled(enabled)
     }
 
+    private var autopilotProfileSwitchJob: Job? = null
+
     fun setAutopilotProfile(profile: ProfileType) {
         SmartGamingManager.setTargetProfile(profile)
+        autopilotProfileSwitchJob?.cancel()
         if (SmartGamingManager.autopilotState.value.isSessionActive ||
             GamingOverlayService.isServiceRunning.value
         ) {
             val ctx = getApplication<Application>()
-            viewModelScope.launch {
+            autopilotProfileSwitchJob = viewModelScope.launch {
                 SmartGamingManager.switchActiveProfile(ctx, profile, database)
                 refreshDeviceControlData(ctx)
             }

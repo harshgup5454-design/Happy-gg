@@ -197,7 +197,7 @@ class GameHubSliderAdRecoveryTest {
     }
 
     @Test
-    fun scenario1And2_gameHubSessionOpenSuppressesAndCloseImmediatelyRestoresAds() {
+    fun scenario1And2_gameModeInForegroundKeepsAdsEligibleWhileOtherAppSuppressesAndReturnRestores() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         setNetworkConnected(context, true)
         val manager = FakeRecoveryAdManager()
@@ -241,18 +241,24 @@ class GameHubSliderAdRecoveryTest {
         composeTestRule.onNodeWithTag("game_hub_banner").assertIsDisplayed()
         composeTestRule.onNodeWithTag("game_hub_native").assertIsDisplayed()
 
-        // Scenario 1: Game Hub / Session opens -> both Banner and Native suppressed, zero requests
+        // Scenario 1: Game Mode ON while ZeroX Boost stays foreground -> Banner and Native remain visible
         isGamingActive.value = true
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("game_hub_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("game_hub_native").assertIsDisplayed()
+        assertEquals(View.VISIBLE, manager.bannerAdViews.single().visibility)
 
+        // Scenario 2a: Switching to another app / game -> both Banner and Native suppressed immediately
+        manager.setAppForeground(inForeground = false, anotherAppInForeground = true)
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("game_hub_banner").assertDoesNotExist()
         composeTestRule.onNodeWithTag("game_hub_native").assertDoesNotExist()
         assertEquals(View.GONE, manager.bannerAdViews.single().visibility)
         assertEquals(1, manager.bannerRequestCount)
         assertEquals(1, manager.nativeRequestCount)
 
-        // Scenario 2: Game Hub / Session closes -> suppression clears, Banner & Native immediately reappear
-        isGamingActive.value = false
+        // Scenario 2b: Returning to ZeroX Boost with Game Mode STILL ON -> Banner & Native auto-restore immediately
+        manager.setAppForeground(inForeground = true, anotherAppInForeground = false)
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("game_hub_banner").assertIsDisplayed()
@@ -266,7 +272,7 @@ class GameHubSliderAdRecoveryTest {
     }
 
     @Test
-    fun scenario3And4_gamingSliderOnOffSuppressesRestoresVisibilityAndEndsSessionOwnedOverlay() {
+    fun scenario3And4_gamingSliderOpenInForegroundKeepsAdsEligibleWhileBackgroundSuppressesAndReturnRestores() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         setNetworkConnected(context, true)
         val manager = FakeRecoveryAdManager()
@@ -274,15 +280,24 @@ class GameHubSliderAdRecoveryTest {
 
         composeTestRule.setContent {
             GameBoostTheme {
-                CompositionLocalProvider(LocalAdOverlaySuppressed provides sliderActive.value) {
+                val adStateSnapshot = manager.adState.value
+                CompositionLocalProvider(
+                    LocalAdOverlaySuppressed provides (sliderActive.value && !adStateSnapshot.isAppInForeground)
+                ) {
                     Column {
                         AdMobAdaptiveBannerSlot(
-                            visibilityContext = AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD),
+                            visibilityContext = AdVisibilityContext(
+                                location = AdScreenLocation.HOME_DASHBOARD,
+                                isOverlayOpen = sliderActive.value
+                            ),
                             adManager = manager,
                             testTagName = "slider_banner"
                         )
                         AdMobNativeSponsoredCard(
-                            visibilityContext = AdVisibilityContext(AdScreenLocation.REPORTS_NATIVE_SPONSORED),
+                            visibilityContext = AdVisibilityContext(
+                                location = AdScreenLocation.REPORTS_NATIVE_SPONSORED,
+                                isOverlayOpen = sliderActive.value
+                            ),
                             adManager = manager,
                             testTagName = "slider_native"
                         )
@@ -299,20 +314,32 @@ class GameHubSliderAdRecoveryTest {
         composeTestRule.onNodeWithTag("slider_banner").assertIsDisplayed()
         composeTestRule.onNodeWithTag("slider_native").assertIsDisplayed()
 
-        // Scenario 3: Gaming Slider ON -> LocalAdOverlaySuppressed hides both placements cleanly
+        // Scenario 3: Gaming Slider ON in foreground ZeroX Boost -> both Banner & Native stay visible
         sliderActive.value = true
         composeTestRule.waitForIdle()
 
+        composeTestRule.onNodeWithTag("slider_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("slider_native").assertIsDisplayed()
+        assertNull(manager.adState.value.diagnosticsFor(AdScreenLocation.HOME_DASHBOARD).suppressionReason)
+        assertNull(manager.adState.value.diagnosticsFor(AdScreenLocation.REPORTS_NATIVE_SPONSORED).suppressionReason)
+        assertEquals(View.VISIBLE, manager.bannerAdViews.single().visibility)
+
+        // Switching to another app while Slider is ON suppresses in-app ads cleanly
+        manager.setAppForeground(inForeground = false, anotherAppInForeground = true)
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("slider_banner").assertDoesNotExist()
         composeTestRule.onNodeWithTag("slider_native").assertDoesNotExist()
-        assertEquals("OVERLAY_OR_SLIDER_OPEN", manager.adState.value.diagnosticsFor(AdScreenLocation.HOME_DASHBOARD).suppressionReason)
-        assertEquals("OVERLAY_OR_SLIDER_OPEN", manager.adState.value.diagnosticsFor(AdScreenLocation.REPORTS_NATIVE_SPONSORED).suppressionReason)
+        assertEquals("APP_NOT_IN_FOREGROUND", manager.adState.value.diagnosticsFor(AdScreenLocation.HOME_DASHBOARD).suppressionReason)
         assertEquals(View.GONE, manager.bannerAdViews.single().visibility)
 
-        // Scenario 4: Gaming Slider OFF -> suppression cleared, View.VISIBLE & non-zero dimensions restored
+        // Scenario 4: Returning to ZeroX Boost OR turning Slider OFF preserves visible AdView & dimensions
+        manager.setAppForeground(inForeground = true, anotherAppInForeground = false)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("slider_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("slider_native").assertIsDisplayed()
+
         sliderActive.value = false
         composeTestRule.waitForIdle()
-
         composeTestRule.onNodeWithTag("slider_banner").assertIsDisplayed()
         composeTestRule.onNodeWithTag("slider_native").assertIsDisplayed()
         val adView = manager.bannerAdViews.single()
@@ -360,27 +387,24 @@ class GameHubSliderAdRecoveryTest {
     }
 
     @Test
-    fun scenario5_validLoadedBannerAndNativeSurviveSuppressionWithoutDestroyOrDuplicateRequests() {
+    fun scenario5_validLoadedBannerAndNativeSurviveBackgroundingWithoutDestroyOrDuplicateRequests() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         setNetworkConnected(context, true)
         val manager = FakeRecoveryAdManager()
-        val overlayOpen = mutableStateOf(false)
 
         composeTestRule.setContent {
             GameBoostTheme {
-                CompositionLocalProvider(LocalAdOverlaySuppressed provides overlayOpen.value) {
-                    Column {
-                        AdMobAdaptiveBannerSlot(
-                            visibilityContext = AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD),
-                            adManager = manager,
-                            testTagName = "preserved_banner"
-                        )
-                        AdMobNativeSponsoredCard(
-                            visibilityContext = AdVisibilityContext(AdScreenLocation.REPORTS_NATIVE_SPONSORED),
-                            adManager = manager,
-                            testTagName = "preserved_native"
-                        )
-                    }
+                Column {
+                    AdMobAdaptiveBannerSlot(
+                        visibilityContext = AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD),
+                        adManager = manager,
+                        testTagName = "preserved_banner"
+                    )
+                    AdMobNativeSponsoredCard(
+                        visibilityContext = AdVisibilityContext(AdScreenLocation.REPORTS_NATIVE_SPONSORED),
+                        adManager = manager,
+                        testTagName = "preserved_native"
+                    )
                 }
             }
         }
@@ -396,12 +420,14 @@ class GameHubSliderAdRecoveryTest {
         assertEquals(1, manager.bannerRequestCount)
         assertEquals(1, manager.nativeRequestCount)
 
-        // Suppress and restore: exact same AdView and NativeAd retained with 0 new requests
-        overlayOpen.value = true
+        // Background to another app and return: exact same AdView and NativeAd retained with 0 new requests
+        manager.setAppForeground(inForeground = false, anotherAppInForeground = true)
         composeTestRule.waitForIdle()
         assertEquals(0, loadedNative.destroyCount)
+        composeTestRule.onNodeWithTag("preserved_banner").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("preserved_native").assertDoesNotExist()
 
-        overlayOpen.value = false
+        manager.setAppForeground(inForeground = true, anotherAppInForeground = false)
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("preserved_banner").assertIsDisplayed()
@@ -414,27 +440,24 @@ class GameHubSliderAdRecoveryTest {
     }
 
     @Test
-    fun scenario6_noFillAndStaleLoadingRecoverWithOneControlledRequestWhenSuppressionClears() {
+    fun scenario6_noFillAndStaleLoadingRecoverWithOneControlledRequestWhenReturningToForeground() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         setNetworkConnected(context, true)
         val manager = FakeRecoveryAdManager()
-        val overlayOpen = mutableStateOf(false)
 
         composeTestRule.setContent {
             GameBoostTheme {
-                CompositionLocalProvider(LocalAdOverlaySuppressed provides overlayOpen.value) {
-                    Column {
-                        AdMobAdaptiveBannerSlot(
-                            visibilityContext = AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD),
-                            adManager = manager,
-                            testTagName = "recovery_banner"
-                        )
-                        AdMobNativeSponsoredCard(
-                            visibilityContext = AdVisibilityContext(AdScreenLocation.REPORTS_NATIVE_SPONSORED),
-                            adManager = manager,
-                            testTagName = "recovery_native"
-                        )
-                    }
+                Column {
+                    AdMobAdaptiveBannerSlot(
+                        visibilityContext = AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD),
+                        adManager = manager,
+                        testTagName = "recovery_banner"
+                    )
+                    AdMobNativeSponsoredCard(
+                        visibilityContext = AdVisibilityContext(AdScreenLocation.REPORTS_NATIVE_SPONSORED),
+                        adManager = manager,
+                        testTagName = "recovery_native"
+                    )
                 }
             }
         }
@@ -442,7 +465,7 @@ class GameHubSliderAdRecoveryTest {
         assertEquals(1, manager.bannerRequestCount)
         assertEquals(1, manager.nativeRequestCount)
 
-        // Both placements receive genuine NO_FILL before suppression
+        // Both placements receive genuine NO_FILL before leaving ZeroX Boost
         composeTestRule.runOnUiThread {
             manager.completeBannerFailed(AdRequest.ERROR_CODE_NO_FILL, "No fill")
             manager.completeNativeFailed(AdRequest.ERROR_CODE_NO_FILL, "No fill")
@@ -451,22 +474,22 @@ class GameHubSliderAdRecoveryTest {
         composeTestRule.onNodeWithTag("recovery_banner").assertDoesNotExist()
         composeTestRule.onNodeWithTag("recovery_native").assertDoesNotExist()
 
-        // Open Game Hub / slider while in NO_FILL state -> zero requests sent
-        overlayOpen.value = true
+        // Background to another app while in NO_FILL state -> zero requests sent
+        manager.setAppForeground(inForeground = false, anotherAppInForeground = true)
         composeTestRule.waitForIdle()
         assertEquals(1, manager.bannerRequestCount)
         assertEquals(1, manager.nativeRequestCount)
 
-        // Close Game Hub / slider -> triggers exactly ONE controlled recovery request per placement
-        overlayOpen.value = false
+        // Return to ZeroX Boost -> triggers exactly ONE controlled recovery request per placement
+        manager.setAppForeground(inForeground = true, anotherAppInForeground = false)
         composeTestRule.waitForIdle()
         assertEquals(2, manager.bannerRequestCount)
         assertEquals(2, manager.nativeRequestCount)
 
-        // While request #2 is actively IN-FLIGHT, opening & closing quickly must NOT duplicate requests
-        overlayOpen.value = true
+        // While request #2 is actively IN-FLIGHT, toggling foreground/background quickly must NOT duplicate requests
+        manager.setAppForeground(inForeground = false, anotherAppInForeground = true)
         composeTestRule.waitForIdle()
-        overlayOpen.value = false
+        manager.setAppForeground(inForeground = true, anotherAppInForeground = false)
         composeTestRule.waitForIdle()
         assertEquals(2, manager.bannerRequestCount)
         assertEquals(2, manager.nativeRequestCount)
@@ -482,27 +505,24 @@ class GameHubSliderAdRecoveryTest {
     }
 
     @Test
-    fun scenario6b_staleTimedOutLoadingWhileSuppressedRecoversWithOneRequest() {
+    fun scenario6b_staleTimedOutLoadingWhileBackgroundedRecoversWithOneRequest() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         setNetworkConnected(context, true)
         val manager = FakeRecoveryAdManager()
-        val overlayOpen = mutableStateOf(false)
 
         composeTestRule.setContent {
             GameBoostTheme {
-                CompositionLocalProvider(LocalAdOverlaySuppressed provides overlayOpen.value) {
-                    Column {
-                        AdMobAdaptiveBannerSlot(
-                            visibilityContext = AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD),
-                            adManager = manager,
-                            testTagName = "stale_banner"
-                        )
-                        AdMobNativeSponsoredCard(
-                            visibilityContext = AdVisibilityContext(AdScreenLocation.REPORTS_NATIVE_SPONSORED),
-                            adManager = manager,
-                            testTagName = "stale_native"
-                        )
-                    }
+                Column {
+                    AdMobAdaptiveBannerSlot(
+                        visibilityContext = AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD),
+                        adManager = manager,
+                        testTagName = "stale_banner"
+                    )
+                    AdMobNativeSponsoredCard(
+                        visibilityContext = AdVisibilityContext(AdScreenLocation.REPORTS_NATIVE_SPONSORED),
+                        adManager = manager,
+                        testTagName = "stale_native"
+                    )
                 }
             }
         }
@@ -510,8 +530,8 @@ class GameHubSliderAdRecoveryTest {
         assertEquals(1, manager.bannerRequestCount)
         assertEquals(1, manager.nativeRequestCount)
 
-        // Suppress while both requests are still in-flight (never called back)
-        overlayOpen.value = true
+        // Background while both requests are still in-flight (never called back)
+        manager.setAppForeground(inForeground = false, anotherAppInForeground = true)
         composeTestRule.waitForIdle()
 
         // Advance Robolectric monotonic clock beyond 25s timeout so paused in-flight request is stale
@@ -519,13 +539,12 @@ class GameHubSliderAdRecoveryTest {
             java.time.Duration.ofMillis(30_000L)
         )
 
-        // Unsuppress -> stale LOADING resets cleanly and triggers exactly one fresh recovery request
-        overlayOpen.value = false
+        // Return to foreground -> stale LOADING resets cleanly and triggers exactly one fresh recovery request
+        manager.setAppForeground(inForeground = true, anotherAppInForeground = false)
         composeTestRule.waitForIdle()
         assertEquals(2, manager.bannerRequestCount)
         assertEquals(2, manager.nativeRequestCount)
 
-        // Late callback from invalidated pre-suppression request does not corrupt or double count
         composeTestRule.runOnUiThread {
             manager.completeBannerLoaded()
             manager.completeNativeLoaded(FakeNativeAd())
@@ -536,27 +555,24 @@ class GameHubSliderAdRecoveryTest {
     }
 
     @Test
-    fun scenario7_repeatedOpenCloseCyclesRecoverConsistentlyWithSingleAdView() {
+    fun scenario7_repeatedBackgroundForegroundCyclesRecoverConsistentlyWithSingleAdView() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         setNetworkConnected(context, true)
         val manager = FakeRecoveryAdManager()
-        val overlayOpen = mutableStateOf(false)
 
         composeTestRule.setContent {
             GameBoostTheme {
-                CompositionLocalProvider(LocalAdOverlaySuppressed provides overlayOpen.value) {
-                    Column {
-                        AdMobAdaptiveBannerSlot(
-                            visibilityContext = AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD),
-                            adManager = manager,
-                            testTagName = "cycle_banner"
-                        )
-                        AdMobNativeSponsoredCard(
-                            visibilityContext = AdVisibilityContext(AdScreenLocation.REPORTS_NATIVE_SPONSORED),
-                            adManager = manager,
-                            testTagName = "cycle_native"
-                        )
-                    }
+                Column {
+                    AdMobAdaptiveBannerSlot(
+                        visibilityContext = AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD),
+                        adManager = manager,
+                        testTagName = "cycle_banner"
+                    )
+                    AdMobNativeSponsoredCard(
+                        visibilityContext = AdVisibilityContext(AdScreenLocation.REPORTS_NATIVE_SPONSORED),
+                        adManager = manager,
+                        testTagName = "cycle_native"
+                    )
                 }
             }
         }
@@ -568,12 +584,12 @@ class GameHubSliderAdRecoveryTest {
         composeTestRule.waitForIdle()
 
         repeat(5) {
-            overlayOpen.value = true
+            manager.setAppForeground(inForeground = false, anotherAppInForeground = true)
             composeTestRule.waitForIdle()
             composeTestRule.onNodeWithTag("cycle_banner").assertDoesNotExist()
             composeTestRule.onNodeWithTag("cycle_native").assertDoesNotExist()
 
-            overlayOpen.value = false
+            manager.setAppForeground(inForeground = true, anotherAppInForeground = false)
             composeTestRule.waitForIdle()
             composeTestRule.onNodeWithTag("cycle_banner").assertIsDisplayed()
             composeTestRule.onNodeWithTag("cycle_native").assertIsDisplayed()
@@ -585,27 +601,24 @@ class GameHubSliderAdRecoveryTest {
     }
 
     @Test
-    fun scenario8_offlineConsentAndProEntitlementGatesAreRespectedAfterSuppressionClears() {
+    fun scenario8_offlineConsentAndProEntitlementGatesAreRespectedAfterForegroundRecovery() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         setNetworkConnected(context, true)
         val manager = FakeRecoveryAdManager(isPro = false)
-        val overlayOpen = mutableStateOf(false)
 
         composeTestRule.setContent {
             GameBoostTheme {
-                CompositionLocalProvider(LocalAdOverlaySuppressed provides overlayOpen.value) {
-                    Column {
-                        AdMobAdaptiveBannerSlot(
-                            visibilityContext = AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD),
-                            adManager = manager,
-                            testTagName = "gated_banner"
-                        )
-                        AdMobNativeSponsoredCard(
-                            visibilityContext = AdVisibilityContext(AdScreenLocation.REPORTS_NATIVE_SPONSORED),
-                            adManager = manager,
-                            testTagName = "gated_native"
-                        )
-                    }
+                Column {
+                    AdMobAdaptiveBannerSlot(
+                        visibilityContext = AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD),
+                        adManager = manager,
+                        testTagName = "gated_banner"
+                    )
+                    AdMobNativeSponsoredCard(
+                        visibilityContext = AdVisibilityContext(AdScreenLocation.REPORTS_NATIVE_SPONSORED),
+                        adManager = manager,
+                        testTagName = "gated_native"
+                    )
                 }
             }
         }
@@ -616,13 +629,13 @@ class GameHubSliderAdRecoveryTest {
         }
         composeTestRule.waitForIdle()
 
-        // Go offline and open slider -> close slider while STILL offline -> stays hidden with 0 requests
+        // Go offline and background -> return while STILL offline -> stays hidden with 0 requests
         setNetworkConnected(context, false)
         manager.refreshNetworkStatus(context)
-        overlayOpen.value = true
+        manager.setAppForeground(inForeground = false, anotherAppInForeground = true)
         composeTestRule.waitForIdle()
 
-        overlayOpen.value = false
+        manager.setAppForeground(inForeground = true, anotherAppInForeground = false)
         composeTestRule.waitForIdle()
         assertEquals(1, manager.bannerRequestCount)
         assertEquals(1, manager.nativeRequestCount)
@@ -644,21 +657,23 @@ class GameHubSliderAdRecoveryTest {
         composeTestRule.onNodeWithTag("gated_banner").assertIsDisplayed()
         composeTestRule.onNodeWithTag("gated_native").assertIsDisplayed()
 
-        // Revoking consent keeps ads hidden even if slider is OFF
-        overlayOpen.value = true
+        // Revoking consent keeps ads hidden even in foreground
+        manager.setAppForeground(inForeground = false, anotherAppInForeground = true)
         composeTestRule.waitForIdle()
         manager.updateStateForTesting { it.copy(canRequestAds = false, consentStatus = AdConsentStatus.NOT_GRANTED) }
-        overlayOpen.value = false
+        manager.setAppForeground(inForeground = true, anotherAppInForeground = false)
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("gated_banner").assertDoesNotExist()
         composeTestRule.onNodeWithTag("gated_native").assertDoesNotExist()
 
-        // Verify Pro entitlement hides Reports Native Sponsored while keeping lightweight Banners eligible
+        // Verify Pro entitlement hides Reports Native Sponsored while keeping lightweight Banners & Overlay-open foreground eligible
         val proManager = FakeRecoveryAdManager(isPro = true)
         assertTrue(proManager.canDisplayAds(AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD)))
         assertTrue(proManager.canDisplayAds(AdVisibilityContext(AdScreenLocation.REPORTS_BANNER)))
         assertFalse(proManager.canDisplayAds(AdVisibilityContext(AdScreenLocation.REPORTS_NATIVE_SPONSORED)))
-        assertFalse(proManager.canDisplayAds(AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD, isOverlayOpen = true)))
+        assertTrue(proManager.canDisplayAds(AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD, isOverlayOpen = true)))
+        assertFalse(proManager.canDisplayAds(AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD, isAppInForeground = false, isAnotherAppInForeground = true)))
+        assertFalse(proManager.canDisplayAds(AdVisibilityContext(AdScreenLocation.FLOATING_OVERLAY)))
     }
 
     @Test
@@ -666,31 +681,41 @@ class GameHubSliderAdRecoveryTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         setNetworkConnected(context, true)
         val manager = FakeRecoveryAdManager()
-        val overlayOpen = mutableStateOf(false)
+        val overlayOpen = mutableStateOf(true)
         val currentTab = mutableIntStateOf(0) // 0 = Home Banner, 1 = Reports (Banner + Native)
 
         composeTestRule.setContent {
             GameBoostTheme {
-                CompositionLocalProvider(LocalAdOverlaySuppressed provides overlayOpen.value) {
-                    if (currentTab.intValue == 0) {
+                if (currentTab.intValue == 0) {
+                    AdMobAdaptiveBannerSlot(
+                        visibilityContext = AdVisibilityContext(
+                            location = AdScreenLocation.HOME_DASHBOARD,
+                            isOverlayOpen = overlayOpen.value,
+                            isGamingSessionActive = true
+                        ),
+                        adManager = manager,
+                        testTagName = "nav_home_banner"
+                    )
+                } else {
+                    Column {
                         AdMobAdaptiveBannerSlot(
-                            visibilityContext = AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD),
+                            visibilityContext = AdVisibilityContext(
+                                location = AdScreenLocation.REPORTS_BANNER,
+                                isOverlayOpen = overlayOpen.value,
+                                isGamingSessionActive = true
+                            ),
                             adManager = manager,
-                            testTagName = "nav_home_banner"
+                            testTagName = "nav_reports_banner"
                         )
-                    } else {
-                        Column {
-                            AdMobAdaptiveBannerSlot(
-                                visibilityContext = AdVisibilityContext(AdScreenLocation.REPORTS_BANNER),
-                                adManager = manager,
-                                testTagName = "nav_reports_banner"
-                            )
-                            AdMobNativeSponsoredCard(
-                                visibilityContext = AdVisibilityContext(AdScreenLocation.REPORTS_NATIVE_SPONSORED),
-                                adManager = manager,
-                                testTagName = "nav_reports_native"
-                            )
-                        }
+                        AdMobNativeSponsoredCard(
+                            visibilityContext = AdVisibilityContext(
+                                location = AdScreenLocation.REPORTS_NATIVE_SPONSORED,
+                                isOverlayOpen = overlayOpen.value,
+                                isGamingSessionActive = true
+                            ),
+                            adManager = manager,
+                            testTagName = "nav_reports_native"
+                        )
                     }
                 }
             }
@@ -700,15 +725,8 @@ class GameHubSliderAdRecoveryTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("nav_home_banner").assertIsDisplayed()
 
-        // Open overlay -> navigate to Reports -> close overlay -> Reports Banner & Native load and display
-        overlayOpen.value = true
-        composeTestRule.waitForIdle()
+        // Navigate to Reports while Game Mode & Overlay stay active -> Reports Banner & Native load and display
         currentTab.intValue = 1
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("nav_reports_banner").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("nav_reports_native").assertDoesNotExist()
-
-        overlayOpen.value = false
         composeTestRule.waitForIdle()
         composeTestRule.runOnUiThread {
             manager.completeBannerLoaded()
@@ -718,12 +736,19 @@ class GameHubSliderAdRecoveryTest {
         composeTestRule.onNodeWithTag("nav_reports_banner").assertIsDisplayed()
         composeTestRule.onNodeWithTag("nav_reports_native").assertIsDisplayed()
 
-        // Navigate back to Home while overlay opens & closes -> Home Banner recovers cleanly
-        overlayOpen.value = true
+        // Background to another app during navigation -> return -> both placements recover cleanly
+        manager.setAppForeground(inForeground = false, anotherAppInForeground = true)
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("nav_reports_banner").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("nav_reports_native").assertDoesNotExist()
+
+        manager.setAppForeground(inForeground = true, anotherAppInForeground = false)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("nav_reports_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("nav_reports_native").assertIsDisplayed()
+
+        // Navigate back to Home while Game Mode & Overlay active -> Home Banner displays cleanly
         currentTab.intValue = 0
-        composeTestRule.waitForIdle()
-        overlayOpen.value = false
         composeTestRule.waitForIdle()
         composeTestRule.runOnUiThread { manager.completeBannerLoaded() }
         composeTestRule.waitForIdle()
@@ -731,12 +756,11 @@ class GameHubSliderAdRecoveryTest {
     }
 
     @Test
-    fun scenario10_allAdHostingScreensSuppressOnOverlayAndRecoverWhenCleared() {
+    fun scenario10_allAdHostingScreensKeepAdsInForegroundSuppressInBackgroundAndRecoverOnReturn() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         setNetworkConnected(context, true)
         val manager = object : DefaultAdManager(isProEntitlementActive = { false }) {
             override fun loadBannerAd(adView: AdView) {
-                // Immediately report LOADED for active idle placements to verify all 8 screens deterministically
                 val tags = listOf(
                     AdScreenLocation.HOME_DASHBOARD,
                     AdScreenLocation.REPORTS_BANNER,
@@ -766,114 +790,111 @@ class GameHubSliderAdRecoveryTest {
             }
         }
 
-        val overlayOpen = mutableStateOf(false)
         val activeScreen = mutableIntStateOf(0)
 
         composeTestRule.setContent {
             GameBoostTheme {
-                CompositionLocalProvider(LocalAdOverlaySuppressed provides overlayOpen.value) {
-                    when (activeScreen.intValue) {
-                        0 -> DashboardScreen(
-                            stats = DeviceStats(),
-                            networkStats = NetworkStats(),
-                            bottleneckAnalysis = null,
-                            autopilotState = AutopilotState(isSessionActive = false),
-                            adManager = manager,
-                            onRunScanClick = {},
-                            onOpenChecklistClick = {}
-                        )
-                        1 -> ReportsScreen(
-                            stats = DeviceStats(),
-                            isBenchmarking = false,
-                            benchmarkSeconds = 0,
-                            benchmarkSessions = emptyList(),
-                            adManager = manager,
-                            onStartBenchmark = { _, _, _, _, _ -> },
-                            onStopBenchmark = { _, _ -> }
-                        )
-                        2 -> GamingSpaceScreen(
-                            profiles = emptyList(),
-                            deviceStats = DeviceStats(),
-                            isBenchmarking = false,
-                            benchmarkSeconds = 0,
-                            benchmarkSessions = emptyList(),
-                            installedApps = emptyList(),
-                            isLoadingApps = false,
-                            adManager = manager,
-                            onRefreshApps = {},
-                            onAddGameToVault = { _, _ -> },
-                            onRemoveGameFromVault = {},
-                            onToggleFavorite = {},
-                            onUpdateFullProfile = {},
-                            onLaunchGame = { _, _ -> false },
-                            onStopSession = {},
-                            onOpenSidebarPreview = {}
-                        )
-                        3 -> ToolsHubScreen(
-                            isGamingSessionActive = false,
-                            adManager = manager,
-                            onNavigateToScan = {},
-                            onNavigateToNetwork = {},
-                            onNavigateToAim = {},
-                            onNavigateToLab = {},
-                            onNavigateToDeviceControl = {}
-                        )
-                        4 -> ScanScreen(
-                            isScanning = false,
-                            results = emptyList(),
-                            bottleneckAnalysis = null,
-                            checklist = emptyList(),
-                            storageData = null,
-                            displayData = null,
-                            batteryData = null,
-                            systemData = null,
-                            diagnosticReport = null,
-                            edgeResponseState = EdgeResponseState(),
-                            lastSwipeResult = null,
-                            onToggleChecklistItem = {},
-                            onStartScan = {},
-                            onRecordSwipe = {},
-                            onRecordEdgeHit = {},
-                            onResetEdgeTests = {},
-                            onClearAppCache = {},
-                            onRefreshDiagnostics = {},
-                            adManager = manager
-                        )
-                        5 -> NetworkScreen(
-                            stats = NetworkStats(),
-                            isSpeedTesting = false,
-                            speedTestProgress = 0f,
-                            networkHistory = emptyList(),
-                            onTestPing = {},
-                            onStartSpeedTest = {},
-                            onCancelSpeedTest = {},
-                            adManager = manager
-                        )
-                        6 -> BenchmarkLabScreen(
-                            labResults = emptyList(),
-                            isLabRunning = false,
-                            labProgress = 0f,
-                            activeWorkload = "",
-                            telemetryTemp = 36f,
-                            telemetryThermal = "Normal",
-                            adManager = manager,
-                            onRunWorkload = { _, _ -> },
-                            onCancelLab = {},
-                            onClearHistory = {}
-                        )
-                        else -> AimIntelligenceScreen(
-                            savedProfiles = emptyList(),
-                            trainingHistory = emptyList(),
-                            calibrationHistory = emptyList(),
-                            onSaveProfile = {},
-                            onDeleteProfile = {},
-                            onDuplicateProfile = {},
-                            onSaveCalibration = {},
-                            onSaveTrainingSession = {},
-                            initialTab = 3,
-                            adManager = manager
-                        )
-                    }
+                when (activeScreen.intValue) {
+                    0 -> DashboardScreen(
+                        stats = DeviceStats(),
+                        networkStats = NetworkStats(),
+                        bottleneckAnalysis = null,
+                        autopilotState = AutopilotState(isSessionActive = true),
+                        adManager = manager,
+                        onRunScanClick = {},
+                        onOpenChecklistClick = {}
+                    )
+                    1 -> ReportsScreen(
+                        stats = DeviceStats(),
+                        isBenchmarking = true,
+                        benchmarkSeconds = 0,
+                        benchmarkSessions = emptyList(),
+                        adManager = manager,
+                        onStartBenchmark = { _, _, _, _, _ -> },
+                        onStopBenchmark = { _, _ -> }
+                    )
+                    2 -> GamingSpaceScreen(
+                        profiles = emptyList(),
+                        deviceStats = DeviceStats(),
+                        isBenchmarking = true,
+                        benchmarkSeconds = 0,
+                        benchmarkSessions = emptyList(),
+                        installedApps = emptyList(),
+                        isLoadingApps = false,
+                        adManager = manager,
+                        onRefreshApps = {},
+                        onAddGameToVault = { _, _ -> },
+                        onRemoveGameFromVault = {},
+                        onToggleFavorite = {},
+                        onUpdateFullProfile = {},
+                        onLaunchGame = { _, _ -> false },
+                        onStopSession = {},
+                        onOpenSidebarPreview = {}
+                    )
+                    3 -> ToolsHubScreen(
+                        isGamingSessionActive = true,
+                        adManager = manager,
+                        onNavigateToScan = {},
+                        onNavigateToNetwork = {},
+                        onNavigateToAim = {},
+                        onNavigateToLab = {},
+                        onNavigateToDeviceControl = {}
+                    )
+                    4 -> ScanScreen(
+                        isScanning = false,
+                        results = emptyList(),
+                        bottleneckAnalysis = null,
+                        checklist = emptyList(),
+                        storageData = null,
+                        displayData = null,
+                        batteryData = null,
+                        systemData = null,
+                        diagnosticReport = null,
+                        edgeResponseState = EdgeResponseState(),
+                        lastSwipeResult = null,
+                        onToggleChecklistItem = {},
+                        onStartScan = {},
+                        onRecordSwipe = {},
+                        onRecordEdgeHit = {},
+                        onResetEdgeTests = {},
+                        onClearAppCache = {},
+                        onRefreshDiagnostics = {},
+                        adManager = manager
+                    )
+                    5 -> NetworkScreen(
+                        stats = NetworkStats(),
+                        isSpeedTesting = false,
+                        speedTestProgress = 0f,
+                        networkHistory = emptyList(),
+                        onTestPing = {},
+                        onStartSpeedTest = {},
+                        onCancelSpeedTest = {},
+                        adManager = manager
+                    )
+                    6 -> BenchmarkLabScreen(
+                        labResults = emptyList(),
+                        isLabRunning = false,
+                        labProgress = 0f,
+                        activeWorkload = "",
+                        telemetryTemp = 36f,
+                        telemetryThermal = "Normal",
+                        adManager = manager,
+                        onRunWorkload = { _, _ -> },
+                        onCancelLab = {},
+                        onClearHistory = {}
+                    )
+                    else -> AimIntelligenceScreen(
+                        savedProfiles = emptyList(),
+                        trainingHistory = emptyList(),
+                        calibrationHistory = emptyList(),
+                        onSaveProfile = {},
+                        onDeleteProfile = {},
+                        onDuplicateProfile = {},
+                        onSaveCalibration = {},
+                        onSaveTrainingSession = {},
+                        initialTab = 3,
+                        adManager = manager
+                    )
                 }
             }
         }
@@ -891,15 +912,15 @@ class GameHubSliderAdRecoveryTest {
 
         expectedTags.forEachIndexed { index, tag ->
             activeScreen.intValue = index
-            overlayOpen.value = false
+            manager.setAppForeground(inForeground = true, anotherAppInForeground = false)
             composeTestRule.waitForIdle()
             composeTestRule.onNodeWithTag(tag).assertIsDisplayed()
 
-            overlayOpen.value = true
+            manager.setAppForeground(inForeground = false, anotherAppInForeground = true)
             composeTestRule.waitForIdle()
             composeTestRule.onNodeWithTag(tag).assertDoesNotExist()
 
-            overlayOpen.value = false
+            manager.setAppForeground(inForeground = true, anotherAppInForeground = false)
             composeTestRule.waitForIdle()
             composeTestRule.onNodeWithTag(tag).assertIsDisplayed()
         }

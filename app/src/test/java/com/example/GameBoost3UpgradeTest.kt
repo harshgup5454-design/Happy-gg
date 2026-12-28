@@ -229,8 +229,27 @@ class GameBoost3UpgradeTest {
     }
 
     @Test
-    fun testDashboardSuppressesBannerAdWhenPremiumOrBenchmarking() {
-        val fakeManager = com.example.ads.DefaultAdManager(isProEntitlementActive = { false }).apply {
+    fun testDashboardKeepsBannerEligibleDuringGameModeAndSuppressesInBackgroundOrCriticalThermal() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        @Suppress("DEPRECATION")
+        val netInfo = org.robolectric.shadows.ShadowNetworkInfo.newInstance(
+            android.net.NetworkInfo.DetailedState.CONNECTED,
+            android.net.ConnectivityManager.TYPE_WIFI,
+            0,
+            true,
+            android.net.NetworkInfo.State.CONNECTED
+        )
+        org.robolectric.Shadows.shadowOf(cm).setActiveNetworkInfo(netInfo)
+        val caps = org.robolectric.shadows.ShadowNetworkCapabilities.newInstance()
+        org.robolectric.Shadows.shadowOf(caps).addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        org.robolectric.Shadows.shadowOf(cm).setNetworkCapabilities(cm.activeNetwork, caps)
+
+        val fakeManager = object : com.example.ads.DefaultAdManager(isProEntitlementActive = { false }) {
+            override fun loadBannerAd(adView: com.google.android.gms.ads.AdView) {
+                recordBannerStatus(com.example.ads.AdScreenLocation.HOME_DASHBOARD, com.example.ads.AdLoadStatus.LOADED)
+            }
+        }.apply {
             updateStateForTesting {
                 it.copy(canRequestAds = true, isNetworkAvailable = true, isSdkInitialized = true)
             }
@@ -251,8 +270,12 @@ class GameBoost3UpgradeTest {
             }
         }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("dashboard_ad_banner_slot").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("dashboard_ad_banner_slot").assertIsDisplayed()
         composeTestRule.onNodeWithText("Non-Intrusive Sponsored Space").assertDoesNotExist()
+
+        fakeManager.setAppForeground(inForeground = false, anotherAppInForeground = true)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("dashboard_ad_banner_slot").assertDoesNotExist()
     }
 
     @Test

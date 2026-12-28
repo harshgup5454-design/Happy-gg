@@ -481,4 +481,56 @@ class BannerPostLoadRecoveryTest {
         composeTestRule.onNodeWithTag("dashboard_ad_banner_slot").assertIsDisplayed()
         assertEquals(1, manager.loadRequestsCount)
     }
+
+    @Test
+    fun returningFromLongBackgroundAnotherAppPauseRefreshesBannerEvenWithRecompositionLag() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        setNetworkConnected(context, true)
+        val manager = FakePostLoadAdManager()
+        val lifecycleOwner = FakeBannerLifecycleOwner(Lifecycle.State.RESUMED)
+
+        composeTestRule.setContent {
+            GameBoostTheme {
+                CompositionLocalProvider(LocalLifecycleOwner provides lifecycleOwner) {
+                    AdMobAdaptiveBannerSlot(
+                        visibilityContext = AdVisibilityContext(
+                            location = AdScreenLocation.HOME_DASHBOARD,
+                            isGamingSessionActive = true,
+                            isOverlayOpen = true
+                        ),
+                        adManager = manager,
+                        testTagName = "other_app_long_pause_banner"
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.runOnUiThread { manager.fireLoaded() }
+        composeTestRule.waitForIdle()
+        assertEquals(1, manager.loadRequestsCount)
+
+        // Simulate leaving ZeroX Boost for a 70s game session in another app
+        composeTestRule.runOnUiThread {
+            manager.setAppForeground(inForeground = false, anotherAppInForeground = true)
+            lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+            lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(70_000L))
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("other_app_long_pause_banner").assertDoesNotExist()
+
+        // Return to ZeroX Boost in the same UI dispatch (canShow has not recomposed yet during ON_RESUME)
+        composeTestRule.runOnUiThread {
+            manager.setAppForeground(inForeground = true, anotherAppInForeground = false)
+            lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+            lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        }
+        composeTestRule.waitForIdle()
+
+        assertEquals(2, manager.loadRequestsCount)
+        assertEquals(View.VISIBLE, manager.visibilitiesAtLoadCall[1])
+        composeTestRule.runOnUiThread { manager.fireLoaded() }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("other_app_long_pause_banner").assertIsDisplayed()
+    }
 }

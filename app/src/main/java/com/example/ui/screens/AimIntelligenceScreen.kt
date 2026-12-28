@@ -754,7 +754,7 @@ fun AimTrainerMiniGameSection(
         isAimTrainingActive = isPlaying,
         thermalSeverity = resolveAdThermalSeverity(
             overallSeverity = thermalSeverity,
-            isHeavyWorkloadActive = isBenchmarking || isAutopilotActive || isPlaying
+            isHeavyWorkloadActive = isPlaying
         )
     )
 
