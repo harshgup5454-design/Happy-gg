@@ -559,159 +559,161 @@ class GameBoostViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             _isScanning.update { true }
             _diagnosticResults.update { emptyList() }
-
-            val (stats, burstResult) = coroutineScope {
-                val statsDeferred = async(Dispatchers.IO) {
-                    try {
-                        refreshStatsInternal(context)
-                    } catch (_: Exception) {
-                        DeviceMonitor.getDeviceStatsCached(context, maxAgeMs = 1_500L)
+            try {
+                val (stats, burstResult) = coroutineScope {
+                    val statsDeferred = async(Dispatchers.IO) {
+                        try {
+                            refreshStatsInternal(context)
+                        } catch (_: Exception) {
+                            DeviceMonitor.getDeviceStatsCached(context, maxAgeMs = 1_500L)
+                        }
                     }
+                    val burstDeferred = async(Dispatchers.IO) {
+                        NetworkMonitor.measurePingStability()
+                    }
+                    statsDeferred.await() to burstDeferred.await()
                 }
-                val burstDeferred = async(Dispatchers.IO) {
-                    NetworkMonitor.measurePingStability()
+
+                _networkStats.update {
+                    it.copy(
+                        pingMs = burstResult.avgPing,
+                        secondaryPingMs = burstResult.secondaryPing,
+                        minPingMs = burstResult.minPing,
+                        maxPingMs = burstResult.maxPing,
+                        jitterMs = burstResult.jitter,
+                        dnsResolutionMs = burstResult.dnsTimeMs,
+                        packetLossPercent = burstResult.packetLossPercent,
+                        timeoutCount = burstResult.timeoutCount,
+                        connectionSuccessRate = burstResult.successRate,
+                        stabilityRating = burstResult.rating
+                    )
                 }
-                statsDeferred.await() to burstDeferred.await()
-            }
 
-            _networkStats.update {
-                it.copy(
-                    pingMs = burstResult.avgPing,
-                    secondaryPingMs = burstResult.secondaryPing,
-                    minPingMs = burstResult.minPing,
-                    maxPingMs = burstResult.maxPing,
-                    jitterMs = burstResult.jitter,
-                    dnsResolutionMs = burstResult.dnsTimeMs,
-                    packetLossPercent = burstResult.packetLossPercent,
-                    timeoutCount = burstResult.timeoutCount,
-                    connectionSuccessRate = burstResult.successRate,
-                    stabilityRating = burstResult.rating
-                )
-            }
+                val netStats = _networkStats.value
 
-            val netStats = _networkStats.value
+                val results = mutableListOf<DiagnosticItem>()
 
-            val results = mutableListOf<DiagnosticItem>()
+                // Real PowerManager Thermal Check
+                if (stats.isThermalStatusSupported && stats.powerManagerThermalStatusCode >= 2) {
+                    results.add(
+                        DiagnosticItem(
+                            "Thermal Throttling Active (PowerManager)",
+                            "OS reports: ${stats.powerManagerThermalStatus}. Kernel DVFS may lower CPU/GPU clock speeds to manage device thermals.",
+                            DiagnosticStatus.CRITICAL
+                        )
+                    )
+                } else if (stats.isThermalStatusSupported && stats.powerManagerThermalStatusCode == 1) {
+                    results.add(
+                        DiagnosticItem(
+                            "Light Thermal Impact (PowerManager)",
+                            "OS reports light thermal load. Monitor device heat if playing extended sessions.",
+                            DiagnosticStatus.WARNING
+                        )
+                    )
+                } else {
+                    results.add(
+                        DiagnosticItem(
+                            "Thermal Status: ${stats.powerManagerThermalStatus}",
+                            "No thermal throttling signaled by Android PowerManager.",
+                            DiagnosticStatus.GOOD
+                        )
+                    )
+                }
 
-            // Real PowerManager Thermal Check
-            if (stats.isThermalStatusSupported && stats.powerManagerThermalStatusCode >= 2) {
+                // Battery Temperature (Clearly separate from SoC)
+                val tempDisplay = if (stats.batteryTemperatureC > 0f) "${stats.batteryTemperatureC}°C" else "N/A"
+                val tempDesc = if (stats.batteryTemperatureC > 0f) {
+                    "Battery sensor reading (${if (stats.isCharging) "Charging" else "On Battery"}). Note: Battery temperature is distinct from CPU/GPU silicon junction temperatures."
+                } else {
+                    "Battery temperature sensor unavailable on this hardware."
+                }
                 results.add(
                     DiagnosticItem(
-                        "Thermal Throttling Active (PowerManager)",
-                        "OS reports: ${stats.powerManagerThermalStatus}. Kernel DVFS may lower CPU/GPU clock speeds to manage device thermals.",
-                        DiagnosticStatus.CRITICAL
+                        "Battery Temperature: $tempDisplay",
+                        tempDesc,
+                        if (stats.batteryTemperatureC >= 41.0f) DiagnosticStatus.WARNING else DiagnosticStatus.GOOD
                     )
                 )
-            } else if (stats.isThermalStatusSupported && stats.powerManagerThermalStatusCode == 1) {
-                results.add(
-                    DiagnosticItem(
-                        "Light Thermal Impact (PowerManager)",
-                        "OS reports light thermal load. Monitor device heat if playing extended sessions.",
-                        DiagnosticStatus.WARNING
+
+                // RAM pressure check
+                if (stats.memoryUsagePercent > 88 || stats.isLowMemory) {
+                    results.add(
+                        DiagnosticItem(
+                            "High RAM Pressure",
+                            "RAM usage is at ${stats.memoryUsagePercent}% (${stats.availableMemoryGb} GB free). Android LMK may trigger stutter during texture streaming if memory exhausts.",
+                            DiagnosticStatus.WARNING
+                        )
                     )
-                )
-            } else {
+                } else {
+                    results.add(
+                        DiagnosticItem(
+                            "Available RAM Headroom",
+                            "${stats.availableMemoryGb} GB free out of ${stats.totalMemoryGb} GB. Memory headroom is sufficient for gaming assets.",
+                            DiagnosticStatus.GOOD
+                        )
+                    )
+                }
+
+                // Storage check
+                if (stats.storageUsagePercent > 92) {
+                    results.add(
+                        DiagnosticItem(
+                            "Low Storage Scratch Space",
+                            "Storage is ${stats.storageUsagePercent}% full (${stats.availableStorageGb} GB free). Keep at least 3–5 GB for dynamic asset caches.",
+                            DiagnosticStatus.WARNING
+                        )
+                    )
+                } else {
+                    results.add(
+                        DiagnosticItem(
+                            "Storage Cache Headroom",
+                            "${stats.availableStorageGb} GB free internal storage.",
+                            DiagnosticStatus.GOOD
+                        )
+                    )
+                }
+
+                // TCP Latency & Jitter Check
+                if (burstResult.avgPing < 0) {
+                    results.add(
+                        DiagnosticItem(
+                            "TCP Latency Test Failed",
+                            "TCP connection to 8.8.8.8 timed out or device is offline.",
+                            DiagnosticStatus.CRITICAL
+                        )
+                    )
+                } else if (burstResult.jitter > 25 || burstResult.avgPing > 95) {
+                    results.add(
+                        DiagnosticItem(
+                            "Variable TCP Latency (Jitter: ${burstResult.jitter}ms)",
+                            "Avg TCP latency: ${burstResult.avgPing}ms. Packet jitter causes multiplayer rubberbanding and desync (does not affect local GPU frame rendering).",
+                            DiagnosticStatus.WARNING
+                        )
+                    )
+                } else {
+                    results.add(
+                        DiagnosticItem(
+                            "TCP Latency: ${burstResult.avgPing}ms (Jitter: ${burstResult.jitter}ms)",
+                            "Gateway connection stability rated: ${burstResult.rating}.",
+                            DiagnosticStatus.GOOD
+                        )
+                    )
+                }
+
+                // Display refresh rate note
                 results.add(
                     DiagnosticItem(
-                        "Thermal Status: ${stats.powerManagerThermalStatus}",
-                        "No thermal throttling signaled by Android PowerManager.",
+                        "Display Refresh Rate: ${stats.displayRefreshRate.toInt()} Hz",
+                        "Screen panel refresh rate. Note: Display refresh rate is distinct from actual in-game rendering FPS.",
                         DiagnosticStatus.GOOD
                     )
                 )
+
+                _diagnosticResults.update { results }
+                _bottleneckAnalysis.update { GamingPerformanceAssistant.analyzeBottlenecks(stats, netStats) }
+            } finally {
+                _isScanning.update { false }
             }
-
-            // Battery Temperature (Clearly separate from SoC)
-            val tempDisplay = if (stats.batteryTemperatureC > 0f) "${stats.batteryTemperatureC}°C" else "N/A"
-            val tempDesc = if (stats.batteryTemperatureC > 0f) {
-                "Battery sensor reading (${if (stats.isCharging) "Charging" else "On Battery"}). Note: Battery temperature is distinct from CPU/GPU silicon junction temperatures."
-            } else {
-                "Battery temperature sensor unavailable on this hardware."
-            }
-            results.add(
-                DiagnosticItem(
-                    "Battery Temperature: $tempDisplay",
-                    tempDesc,
-                    if (stats.batteryTemperatureC >= 41.0f) DiagnosticStatus.WARNING else DiagnosticStatus.GOOD
-                )
-            )
-
-            // RAM pressure check
-            if (stats.memoryUsagePercent > 88 || stats.isLowMemory) {
-                results.add(
-                    DiagnosticItem(
-                        "High RAM Pressure",
-                        "RAM usage is at ${stats.memoryUsagePercent}% (${stats.availableMemoryGb} GB free). Android LMK may trigger stutter during texture streaming if memory exhausts.",
-                        DiagnosticStatus.WARNING
-                    )
-                )
-            } else {
-                results.add(
-                    DiagnosticItem(
-                        "Available RAM Headroom",
-                        "${stats.availableMemoryGb} GB free out of ${stats.totalMemoryGb} GB. Memory headroom is sufficient for gaming assets.",
-                        DiagnosticStatus.GOOD
-                    )
-                )
-            }
-
-            // Storage check
-            if (stats.storageUsagePercent > 92) {
-                results.add(
-                    DiagnosticItem(
-                        "Low Storage Scratch Space",
-                        "Storage is ${stats.storageUsagePercent}% full (${stats.availableStorageGb} GB free). Keep at least 3–5 GB for dynamic asset caches.",
-                        DiagnosticStatus.WARNING
-                    )
-                )
-            } else {
-                results.add(
-                    DiagnosticItem(
-                        "Storage Cache Headroom",
-                        "${stats.availableStorageGb} GB free internal storage.",
-                        DiagnosticStatus.GOOD
-                    )
-                )
-            }
-
-            // TCP Latency & Jitter Check
-            if (burstResult.avgPing < 0) {
-                results.add(
-                    DiagnosticItem(
-                        "TCP Latency Test Failed",
-                        "TCP connection to 8.8.8.8 timed out or device is offline.",
-                        DiagnosticStatus.CRITICAL
-                    )
-                )
-            } else if (burstResult.jitter > 25 || burstResult.avgPing > 95) {
-                results.add(
-                    DiagnosticItem(
-                        "Variable TCP Latency (Jitter: ${burstResult.jitter}ms)",
-                        "Avg TCP latency: ${burstResult.avgPing}ms. Packet jitter causes multiplayer rubberbanding and desync (does not affect local GPU frame rendering).",
-                        DiagnosticStatus.WARNING
-                    )
-                )
-            } else {
-                results.add(
-                    DiagnosticItem(
-                        "TCP Latency: ${burstResult.avgPing}ms (Jitter: ${burstResult.jitter}ms)",
-                        "Gateway connection stability rated: ${burstResult.rating}.",
-                        DiagnosticStatus.GOOD
-                    )
-                )
-            }
-
-            // Display refresh rate note
-            results.add(
-                DiagnosticItem(
-                    "Display Refresh Rate: ${stats.displayRefreshRate.toInt()} Hz",
-                    "Screen panel refresh rate. Note: Display refresh rate is distinct from actual in-game rendering FPS.",
-                    DiagnosticStatus.GOOD
-                )
-            )
-
-            _diagnosticResults.update { results }
-            _bottleneckAnalysis.update { GamingPerformanceAssistant.analyzeBottlenecks(stats, netStats) }
-            _isScanning.update { false }
         }
     }
 

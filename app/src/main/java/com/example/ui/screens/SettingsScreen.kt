@@ -46,6 +46,19 @@ import com.example.data.*
 import com.example.service.GamingOverlayService
 import com.example.ui.components.*
 import com.example.ui.theme.*
+import com.google.android.gms.ads.AdRequest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private fun formatAdLoadWallTime(wallTimeMs: Long?): String {
+    if (wallTimeMs == null || wallTimeMs <= 0L) return "Never"
+    return try {
+        SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(wallTimeMs))
+    } catch (_: Throwable) {
+        "Recorded"
+    }
+}
 
 @Composable
 fun SettingsScreen(
@@ -716,10 +729,27 @@ fun SettingsScreen(
                                 adState.isNetworkValidated -> "Online"
                                 else -> "Unvalidated"
                             }
+                            val homeEligible = adState.evaluatePlacementEligibility(AdScreenLocation.HOME_DASHBOARD, entitlement.isPremium) == null
+                            val reportsEligible = adState.evaluatePlacementEligibility(AdScreenLocation.REPORTS_BANNER, entitlement.isPremium) == null
+                            val nativeEligible = adState.evaluatePlacementEligibility(AdScreenLocation.REPORTS_NATIVE_SPONSORED, entitlement.isPremium) == null
+                            val lastGlobalLoadMs = listOfNotNull(
+                                homeDiag.lastSuccessfulLoadWallTimeMs,
+                                reportsDiag.lastSuccessfulLoadWallTimeMs,
+                                nativeDiag.lastSuccessfulLoadWallTimeMs,
+                                *otherLocations.mapNotNull { (loc, _) ->
+                                    adState.diagnosticsFor(loc).lastSuccessfulLoadWallTimeMs
+                                }.toTypedArray()
+                            ).maxOrNull()
+
                             Text(
                                 text = "Ad Status · SDK: $sdkReleaseLabel · Consent: $consentReleaseLabel · Net: $netLabel",
                                 style = TelemetryMonoStyle.copy(fontSize = 9.5.sp),
                                 color = TextSecondary
+                            )
+                            Text(
+                                text = "Last Successful Load: ${formatAdLoadWallTime(lastGlobalLoadMs)}",
+                                style = TelemetryMonoStyle.copy(fontSize = 9.sp),
+                                color = if (lastGlobalLoadMs != null) NeonGreen else TextMuted
                             )
                             Text(
                                 text = "Home: ${homeDiag.status.name} (Req ${homeDiag.requestsCount} · Ok ${homeDiag.loadedCount} · NoFill ${homeDiag.noFillCount} · Err ${homeDiag.failedCount})",
@@ -727,14 +757,32 @@ fun SettingsScreen(
                                 color = MetallicSilver
                             )
                             Text(
+                                text = "  └ Eligible: ${if (homeEligible) "Yes" else "No"} · Last Load: ${formatAdLoadWallTime(homeDiag.lastSuccessfulLoadWallTimeMs)} · ${adState.describePlacementDisplayReason(AdScreenLocation.HOME_DASHBOARD, entitlement.isPremium)}",
+                                style = TelemetryMonoStyle.copy(fontSize = 8.5.sp),
+                                color = TextMuted,
+                                lineHeight = 12.sp
+                            )
+                            Text(
                                 text = "Reports: ${reportsDiag.status.name} (Req ${reportsDiag.requestsCount} · Ok ${reportsDiag.loadedCount} · NoFill ${reportsDiag.noFillCount} · Err ${reportsDiag.failedCount})",
                                 style = TelemetryMonoStyle.copy(fontSize = 9.5.sp),
                                 color = MetallicSilver
                             )
                             Text(
+                                text = "  └ Eligible: ${if (reportsEligible) "Yes" else "No"} · Last Load: ${formatAdLoadWallTime(reportsDiag.lastSuccessfulLoadWallTimeMs)} · ${adState.describePlacementDisplayReason(AdScreenLocation.REPORTS_BANNER, entitlement.isPremium)}",
+                                style = TelemetryMonoStyle.copy(fontSize = 8.5.sp),
+                                color = TextMuted,
+                                lineHeight = 12.sp
+                            )
+                            Text(
                                 text = "Native: ${nativeDiag.status.name} (Req ${nativeDiag.requestsCount} · Ok ${nativeDiag.loadedCount} · NoFill ${nativeDiag.noFillCount} · Err ${nativeDiag.failedCount})",
                                 style = TelemetryMonoStyle.copy(fontSize = 9.5.sp),
                                 color = MetallicSilver
+                            )
+                            Text(
+                                text = "  └ Eligible: ${if (nativeEligible) "Yes" else "No"} · Last Load: ${formatAdLoadWallTime(nativeDiag.lastSuccessfulLoadWallTimeMs)} · ${adState.describePlacementDisplayReason(AdScreenLocation.REPORTS_NATIVE_SPONSORED, entitlement.isPremium)}",
+                                style = TelemetryMonoStyle.copy(fontSize = 8.5.sp),
+                                color = TextMuted,
+                                lineHeight = 12.sp
                             )
                             if (activeOtherSummary.isNotEmpty()) {
                                 Text(
@@ -764,27 +812,30 @@ fun SettingsScreen(
                                 )
                             }
                             if (!homeDiag.lastErrorMessage.isNullOrBlank() || homeDiag.lastErrorCode != null) {
+                                val homeIsNoFill = homeDiag.lastErrorIsNoFill ||
+                                    homeDiag.lastErrorCode == AdRequest.ERROR_CODE_NO_FILL
                                 Text(
                                     text = buildString {
-                                        append("Home Error")
+                                        append(if (homeIsNoFill) "Home Inventory Note (NO_FILL)" else "Home App/SDK Error")
                                         homeDiag.lastErrorCode?.let { append(" [$it]") }
                                         append(": ")
-                                        append(homeDiag.lastErrorMessage ?: "Unknown load error")
+                                        append(homeDiag.lastErrorMessage ?: if (homeIsNoFill) "No inventory available" else "Unknown load error")
                                     },
-                                    color = ErrorRedBright,
+                                    color = if (homeIsNoFill) AmberWarning else ErrorRedBright,
                                     fontSize = 9.5.sp,
                                     lineHeight = 13.sp
                                 )
                             }
                             if (!adState.lastAdError.isNullOrBlank() || adState.lastErrorCode != null) {
+                                val globalIsNoFill = adState.isLastGlobalErrorNoFill()
                                 Text(
                                     text = buildString {
-                                        append("Last Error")
+                                        append(if (globalIsNoFill) "Last Inventory Note (NO_FILL)" else "Last App/SDK Error")
                                         adState.lastErrorCode?.let { append(" [$it]") }
                                         append(": ")
-                                        append(adState.lastAdError ?: "Unknown load error")
+                                        append(adState.lastAdError ?: if (globalIsNoFill) "No inventory available" else "Unknown load error")
                                     },
-                                    color = ErrorRedBright,
+                                    color = if (globalIsNoFill) AmberWarning else ErrorRedBright,
                                     fontSize = 9.5.sp,
                                     lineHeight = 13.sp
                                 )
@@ -974,20 +1025,22 @@ fun SettingsScreen(
                         }
 
                         if (!adState.lastAdError.isNullOrBlank() || adState.lastErrorCode != null) {
+                            val globalIsNoFill = adState.isLastGlobalErrorNoFill()
+                            val boxColor = if (globalIsNoFill) AmberWarning else NeonRed
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = NeonRed.copy(alpha = 0.12f),
-                                border = BorderStroke(1.dp, NeonRed.copy(alpha = 0.45f)),
+                                color = boxColor.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, boxColor.copy(alpha = 0.45f)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
                                     text = buildString {
-                                        append("Last Error")
+                                        append(if (globalIsNoFill) "Last Inventory Note (NO_FILL)" else "Last App/SDK Error")
                                         adState.lastErrorCode?.let { append(" [$it]") }
                                         append(": ")
                                         append(adState.lastAdError ?: "Unknown load error")
                                     },
-                                    color = ErrorRedBright,
+                                    color = if (globalIsNoFill) AmberWarning else ErrorRedBright,
                                     fontSize = 10.sp,
                                     lineHeight = 14.sp,
                                     modifier = Modifier.padding(8.dp)

@@ -26,12 +26,20 @@ object ConsentManager {
     private const val TAG = "ZeroXAds"
     private const val CONSENT_IN_FLIGHT_TIMEOUT_MS = 30_000L
     private const val INIT_IN_FLIGHT_TIMEOUT_MS = 30_000L
+    private const val ZERO_ADAPTER_REQUERY_COOLDOWN_MS = 60_000L
+    private const val CONSENT_STALE_REFRESH_MS = 6L * 60L * 60L * 1000L // 6 hours
     private val INIT_RETRY_BACKOFF_MS = longArrayOf(15_000L, 30_000L, 60_000L)
     private val isMobileAdsInitStarted = AtomicBoolean(false)
     private val isMobileAdsInitCompleted = AtomicBoolean(false)
     private val isConsentFlowInFlight = AtomicBoolean(false)
     @Volatile
     private var consentFlowStartedElapsedMs = 0L
+    @Volatile
+    private var lastConsentCheckCompletedElapsedMs = 0L
+    @Volatile
+    private var consecutiveConsentFailures = 0
+    @Volatile
+    private var nextConsentRetryAllowedElapsedMs = 0L
     @Volatile
     private var initStartedElapsedMs = 0L
     @Volatile
@@ -40,6 +48,8 @@ object ConsentManager {
     private var consecutiveInitFailures = 0
     @Volatile
     private var nextInitRetryAllowedElapsedMs = 0L
+    @Volatile
+    private var lastZeroAdapterQueryElapsedMs = 0L
     @Volatile
     private var lastReadyAdapters = 0
     @Volatile
@@ -106,6 +116,30 @@ object ConsentManager {
     internal fun computeInitBackoffMs(failureCount: Int): Long {
         if (failureCount <= 0) return 0L
         return INIT_RETRY_BACKOFF_MS[(failureCount - 1).coerceIn(0, INIT_RETRY_BACKOFF_MS.lastIndex)]
+    }
+
+    internal fun remainingInitRetryBackoffMs(nowMs: Long = SystemClock.elapsedRealtime()): Long {
+        val target = nextInitRetryAllowedElapsedMs
+        return if (target > nowMs) target - nowMs else 0L
+    }
+
+    internal fun remainingConsentRetryBackoffMs(nowMs: Long = SystemClock.elapsedRealtime()): Long {
+        val target = nextConsentRetryAllowedElapsedMs
+        return if (target > nowMs) target - nowMs else 0L
+    }
+
+    internal fun shouldRequeryZeroReadyAdapters(nowMs: Long = SystemClock.elapsedRealtime()): Boolean {
+        if (!isMobileAdsInitCompleted.get() || !hasZeroReadyAdapters || isMobileAdsInitStarted.get()) {
+            return false
+        }
+        val lastQuery = lastZeroAdapterQueryElapsedMs
+        return lastQuery == 0L || (nowMs - lastQuery) >= ZERO_ADAPTER_REQUERY_COOLDOWN_MS
+    }
+
+    internal fun shouldRefreshStaleConsent(nowMs: Long = SystemClock.elapsedRealtime()): Boolean {
+        if (isConsentFlowInFlight.get()) return false
+        val lastCheck = lastConsentCheckCompletedElapsedMs
+        return lastCheck == 0L || (nowMs - lastCheck) >= CONSENT_STALE_REFRESH_MS
     }
 
     fun isPrivacyOptionsRequired(context: Context): Boolean {
@@ -200,12 +234,24 @@ object ConsentManager {
                         UserMessagingPlatform.loadAndShowConsentFormIfRequired(activity) { loadAndShowError ->
                             isConsentFlowInFlight.set(false)
                             consentFlowStartedElapsedMs = 0L
+                            val completedAt = SystemClock.elapsedRealtime()
                             val canRequest = safeCanRequestAds(consentInformation)
                             val privacyRequired = isPrivacyOptionsRequired(appContext)
                             val consentState = when {
                                 canRequest -> AdConsentStatus.GRANTED
                                 loadAndShowError != null -> AdConsentStatus.ERROR
                                 else -> AdConsentStatus.NOT_GRANTED
+                            }
+                            if (canRequest) {
+                                consecutiveConsentFailures = 0
+                                nextConsentRetryAllowedElapsedMs = 0L
+                                lastConsentCheckCompletedElapsedMs = completedAt
+                            } else if (loadAndShowError != null) {
+                                consecutiveConsentFailures += 1
+                                nextConsentRetryAllowedElapsedMs =
+                                    completedAt + computeInitBackoffMs(consecutiveConsentFailures)
+                            } else {
+                                lastConsentCheckCompletedElapsedMs = completedAt
                             }
                             val msg = when {
                                 loadAndShowError != null && canRequest ->
@@ -228,7 +274,17 @@ object ConsentManager {
                     } catch (t: Throwable) {
                         isConsentFlowInFlight.set(false)
                         consentFlowStartedElapsedMs = 0L
+                        val completedAt = SystemClock.elapsedRealtime()
                         val canRequest = safeCanRequestAds(consentInformation)
+                        if (canRequest) {
+                            consecutiveConsentFailures = 0
+                            nextConsentRetryAllowedElapsedMs = 0L
+                            lastConsentCheckCompletedElapsedMs = completedAt
+                        } else {
+                            consecutiveConsentFailures += 1
+                            nextConsentRetryAllowedElapsedMs =
+                                completedAt + computeInitBackoffMs(consecutiveConsentFailures)
+                        }
                         Log.w(TAG, "UMP consent form exception: ${t.message}")
                         onConsentUpdated(
                             canRequest,
@@ -245,7 +301,17 @@ object ConsentManager {
                 { requestConsentError ->
                     isConsentFlowInFlight.set(false)
                     consentFlowStartedElapsedMs = 0L
+                    val completedAt = SystemClock.elapsedRealtime()
                     val canRequest = safeCanRequestAds(consentInformation)
+                    if (canRequest) {
+                        consecutiveConsentFailures = 0
+                        nextConsentRetryAllowedElapsedMs = 0L
+                        lastConsentCheckCompletedElapsedMs = completedAt
+                    } else {
+                        consecutiveConsentFailures += 1
+                        nextConsentRetryAllowedElapsedMs =
+                            completedAt + computeInitBackoffMs(consecutiveConsentFailures)
+                    }
                     val privacyRequired = isPrivacyOptionsRequired(appContext)
                     val msg = "Consent update failed (${requestConsentError.errorCode}: ${requestConsentError.message}); canRequest=$canRequest"
                     Log.w(TAG, "UMP consent info update failed (${requestConsentError.errorCode}): ${requestConsentError.message}; canRequest=$canRequest")
@@ -264,6 +330,9 @@ object ConsentManager {
         } catch (t: Throwable) {
             isConsentFlowInFlight.set(false)
             consentFlowStartedElapsedMs = 0L
+            val failedAt = SystemClock.elapsedRealtime()
+            consecutiveConsentFailures += 1
+            nextConsentRetryAllowedElapsedMs = failedAt + computeInitBackoffMs(consecutiveConsentFailures)
             onConsentUpdated(
                 false,
                 false,
@@ -286,8 +355,14 @@ object ConsentManager {
         onSdkStateChanged: (sdkInitStatus: AdSdkInitStatus, initialized: Boolean, readyCount: Int, totalCount: Int, sdkMessage: String) -> Unit,
         forceRetry: Boolean = false
     ) {
+        val now = SystemClock.elapsedRealtime()
         val completed = isMobileAdsInitCompleted.get()
-        if (completed && !(forceRetry && hasZeroReadyAdapters)) {
+        val shouldRequeryAdapters = completed && hasZeroReadyAdapters && (
+            forceRetry ||
+                lastZeroAdapterQueryElapsedMs == 0L ||
+                now - lastZeroAdapterQueryElapsedMs >= ZERO_ADAPTER_REQUERY_COOLDOWN_MS
+            )
+        if (completed && !shouldRequeryAdapters) {
             onSdkStateChanged(
                 AdSdkInitStatus.INITIALIZED,
                 true,
@@ -297,7 +372,6 @@ object ConsentManager {
             )
             return
         }
-        val now = SystemClock.elapsedRealtime()
         if (isMobileAdsInitStarted.get() && initStartedElapsedMs > 0L &&
             now - initStartedElapsedMs >= INIT_IN_FLIGHT_TIMEOUT_MS
         ) {
@@ -305,7 +379,7 @@ object ConsentManager {
             isMobileAdsInitStarted.set(false)
             initStartedElapsedMs = 0L
         }
-        if (!forceRetry && nextInitRetryAllowedElapsedMs > 0L && now < nextInitRetryAllowedElapsedMs) {
+        if (!forceRetry && !completed && nextInitRetryAllowedElapsedMs > 0L && now < nextInitRetryAllowedElapsedMs) {
             val remainingSec = ((nextInitRetryAllowedElapsedMs - now) / 1000L).coerceAtLeast(1L)
             Log.w(TAG, "MobileAds init retry deferred (${remainingSec}s backoff remaining)")
             return
@@ -313,6 +387,9 @@ object ConsentManager {
         if (!isMobileAdsInitStarted.compareAndSet(false, true)) {
             Log.w(TAG, "MobileAds init already in progress; waiting for active callback")
             return
+        }
+        if (completed) {
+            lastZeroAdapterQueryElapsedMs = now
         }
         initStartedElapsedMs = now
         val attemptToken = ++activeInitAttemptToken
@@ -367,6 +444,11 @@ object ConsentManager {
                     lastReadyAdapters = evaluation.readyAdaptersCount
                     lastTotalAdapters = evaluation.totalAdaptersCount
                     hasZeroReadyAdapters = evaluation.allowExplicitAdapterRequery
+                    lastZeroAdapterQueryElapsedMs = if (evaluation.allowExplicitAdapterRequery) {
+                        SystemClock.elapsedRealtime()
+                    } else {
+                        0L
+                    }
                     lastSdkStatusMessage = evaluation.message
                     consecutiveInitFailures = 0
                     nextInitRetryAllowedElapsedMs = 0L
@@ -426,10 +508,14 @@ object ConsentManager {
         isMobileAdsInitCompleted.set(false)
         isConsentFlowInFlight.set(false)
         consentFlowStartedElapsedMs = 0L
+        lastConsentCheckCompletedElapsedMs = 0L
+        consecutiveConsentFailures = 0
+        nextConsentRetryAllowedElapsedMs = 0L
         initStartedElapsedMs = 0L
         activeInitAttemptToken += 1
         consecutiveInitFailures = 0
         nextInitRetryAllowedElapsedMs = 0L
+        lastZeroAdapterQueryElapsedMs = 0L
         lastReadyAdapters = 0
         lastTotalAdapters = 0
         hasZeroReadyAdapters = false
@@ -451,6 +537,9 @@ object ConsentManager {
     ) {
         nextInitRetryAllowedElapsedMs = 0L
         consecutiveInitFailures = 0
+        nextConsentRetryAllowedElapsedMs = 0L
+        consecutiveConsentFailures = 0
+        lastZeroAdapterQueryElapsedMs = 0L
         if (isConsentFlowInFlight.get()) {
             isConsentFlowInFlight.set(false)
             consentFlowStartedElapsedMs = 0L

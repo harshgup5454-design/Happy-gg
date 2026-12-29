@@ -49,12 +49,16 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.ads.AdConsentStatus
+import com.example.ads.AdSdkInitStatus
+import com.example.ads.ConsentManager
 import com.example.ads.GoogleAdMobManager
 import com.example.ads.InterstitialAdManager
 import com.example.ads.InterstitialEligibilityContext
@@ -346,7 +350,19 @@ class MainActivity : ComponentActivity() {
                                     StartupAdAction.RETRY_SDK_INIT -> {
                                         GoogleAdMobManager.initializeMobileAdsIfPermitted(applicationContext)
                                     }
-                                    StartupAdAction.NONE -> Unit
+                                    StartupAdAction.NONE -> {
+                                        if (eligibleForAds && online && resumeAdState.canRequestAds && resumeAdState.isSdkInitialized) {
+                                            if (ConsentManager.shouldRequeryZeroReadyAdapters()) {
+                                                GoogleAdMobManager.initializeMobileAdsIfPermitted(
+                                                    applicationContext,
+                                                    forceRetry = false
+                                                )
+                                            }
+                                            if (ConsentManager.shouldRefreshStaleConsent()) {
+                                                GoogleAdMobManager.startConsentAndSdkFlow(this@MainActivity)
+                                            }
+                                        }
+                                    }
                                 }
                                 if (eligibleForAds && online && resumeAdState.isSdkInitialized) {
                                     InterstitialAdManager.preloadIfEligible(
@@ -489,7 +505,11 @@ class MainActivity : ComponentActivity() {
                     canStartAdsNow,
                     adManagerState.canRequestAds,
                     adManagerState.isSdkInitialized,
-                    adManagerState.isNetworkAvailable
+                    adManagerState.isNetworkAvailable,
+                    adManagerState.consentStatus,
+                    adManagerState.sdkInitStatus,
+                    adManagerState.consentRetryAttempt,
+                    adManagerState.sdkInitRetryAttempt
                 ) {
                     when (
                         resolveStartupAdAction(
@@ -500,12 +520,45 @@ class MainActivity : ComponentActivity() {
                         )
                     ) {
                         StartupAdAction.START_CONSENT_AND_SDK -> {
-                            GoogleAdMobManager.refreshNetworkStatus(applicationContext)
-                            GoogleAdMobManager.startConsentAndSdkFlow(this@MainActivity)
+                            when (adManagerState.consentStatus) {
+                                AdConsentStatus.ERROR -> {
+                                    if (adManagerState.consentRetryAttempt <= 4) {
+                                        val waitMs = ConsentManager.remainingConsentRetryBackoffMs()
+                                            .coerceAtLeast(15_000L)
+                                        delay(waitMs)
+                                        if (GoogleAdMobManager.refreshNetworkStatus(applicationContext)) {
+                                            GoogleAdMobManager.startConsentAndSdkFlow(this@MainActivity)
+                                        }
+                                    }
+                                }
+                                AdConsentStatus.CHECKING,
+                                AdConsentStatus.NOT_GRANTED -> Unit
+                                AdConsentStatus.PENDING,
+                                AdConsentStatus.GRANTED -> {
+                                    GoogleAdMobManager.refreshNetworkStatus(applicationContext)
+                                    GoogleAdMobManager.startConsentAndSdkFlow(this@MainActivity)
+                                }
+                            }
                         }
                         StartupAdAction.RETRY_SDK_INIT -> {
-                            GoogleAdMobManager.refreshNetworkStatus(applicationContext)
-                            GoogleAdMobManager.initializeMobileAdsIfPermitted(applicationContext)
+                            when (adManagerState.sdkInitStatus) {
+                                AdSdkInitStatus.FAILED -> {
+                                    if (adManagerState.sdkInitRetryAttempt <= 4) {
+                                        val waitMs = ConsentManager.remainingInitRetryBackoffMs()
+                                            .coerceAtLeast(15_000L)
+                                        delay(waitMs)
+                                        if (GoogleAdMobManager.refreshNetworkStatus(applicationContext)) {
+                                            GoogleAdMobManager.initializeMobileAdsIfPermitted(applicationContext)
+                                        }
+                                    }
+                                }
+                                AdSdkInitStatus.INITIALIZING -> Unit
+                                AdSdkInitStatus.PENDING,
+                                AdSdkInitStatus.INITIALIZED -> {
+                                    GoogleAdMobManager.refreshNetworkStatus(applicationContext)
+                                    GoogleAdMobManager.initializeMobileAdsIfPermitted(applicationContext)
+                                }
+                            }
                         }
                         StartupAdAction.NONE -> Unit
                     }
