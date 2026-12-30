@@ -2,6 +2,8 @@ package com.example.ads
 
 import android.content.Context
 import android.net.ConnectivityManager
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
@@ -407,15 +409,22 @@ class AdMobManagerTest {
 
         composeTestRule.setContent {
             GameBoostTheme {
-                AimTrainerMiniGameSection(
-                    isPremium = false,
-                    adManager = onlineFreeManager,
-                    onSaveSession = {}
-                )
+                androidx.compose.foundation.layout.Column(
+                    modifier = androidx.compose.ui.Modifier.verticalScroll(
+                        androidx.compose.foundation.rememberScrollState()
+                    )
+                ) {
+                    AimTrainerMiniGameSection(
+                        isPremium = false,
+                        adManager = onlineFreeManager,
+                        onSaveSession = {}
+                    )
+                }
             }
         }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Start Aim Training (30s)").performClick()
+        composeTestRule.onNodeWithTag("aim_trainer_ad_banner_slot").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Start Aim Training (30s)").performScrollTo().performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("aim_trainer_ad_banner_slot").assertDoesNotExist()
     }
@@ -879,8 +888,10 @@ class AdMobManagerTest {
         composeTestRule.waitForIdle()
         assertNotNull(capturedAdView)
 
-        // While initial load is in-flight, banner container stays hidden with zero error/loading clutter
-        composeTestRule.onNodeWithTag("test_banner_slot").assertDoesNotExist()
+        // While initial load is in-flight, banner container stays visible cleanly with zero error/loading clutter
+        composeTestRule.onNodeWithTag("test_banner_slot").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("test_banner_slot_standby").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("test_banner_slot_creative").assertDoesNotExist()
 
         // Simulate AdMob Code 3 (NO_FILL)
         val noFillError = com.google.android.gms.ads.LoadAdError(
@@ -895,21 +906,25 @@ class AdMobManagerTest {
         }
         composeTestRule.waitForIdle()
 
-        // Banner container, internal error codes, and retry button must be completely hidden
-        composeTestRule.onNodeWithTag("test_banner_slot").assertDoesNotExist()
+        // Permitted banner container stays present on NO_FILL, while creative, internal error codes, and retry button are hidden
+        composeTestRule.onNodeWithTag("test_banner_slot").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("test_banner_slot_standby").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("test_banner_slot_creative").assertDoesNotExist()
         composeTestRule.onNodeWithText("No Fill", substring = true).assertDoesNotExist()
         composeTestRule.onNodeWithText("Code 3", substring = true).assertDoesNotExist()
         composeTestRule.onNodeWithText("Retry", substring = true).assertDoesNotExist()
         composeTestRule.onNodeWithText("Google AdMob", substring = true).assertDoesNotExist()
         assertEquals(AdLoadStatus.NO_FILL, manager.adState.value.homeBannerStatus)
 
-        // Subsequent ad request succeeds -> banner automatically restores and displays normally
+        // Subsequent ad request succeeds -> live AdMob creative automatically restores inside the container
         composeTestRule.runOnUiThread {
             capturedAdView?.adListener?.onAdLoaded()
         }
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("test_banner_slot").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("test_banner_slot_creative").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("test_banner_slot_standby").assertDoesNotExist()
         composeTestRule.onNodeWithText("No Fill", substring = true).assertDoesNotExist()
         composeTestRule.onNodeWithText("Retry", substring = true).assertDoesNotExist()
         assertEquals(AdLoadStatus.LOADED, manager.adState.value.homeBannerStatus)

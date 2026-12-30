@@ -168,6 +168,29 @@ class MainActivity : ComponentActivity() {
         }
 
         private const val ADS_DIAGNOSTIC_TAG = "ZeroXAds"
+        private val foregroundOwnerRef = java.util.concurrent.atomic.AtomicReference<Any?>(null)
+
+        internal fun claimForegroundOwner(owner: Any) {
+            foregroundOwnerRef.set(owner)
+        }
+
+        internal fun isCurrentForegroundOwner(owner: Any): Boolean =
+            foregroundOwnerRef.get() === owner
+
+        internal fun releaseForegroundOwnerIfMatch(
+            owner: Any,
+            inForeground: Boolean = false,
+            anotherAppInForeground: Boolean = false
+        ): Boolean {
+            if (!foregroundOwnerRef.compareAndSet(owner, null)) {
+                return false
+            }
+            GoogleAdMobManager.setAppForeground(
+                inForeground = inForeground,
+                anotherAppInForeground = anotherAppInForeground
+            )
+            return true
+        }
 
         internal fun isSystemOverlaySuppressingAds(
             isServiceRunning: Boolean,
@@ -308,14 +331,17 @@ class MainActivity : ComponentActivity() {
                 }
 
                 DisposableEffect(lifecycleOwner) {
+                    val ownerToken = this@MainActivity
                     val observer = LifecycleEventObserver { _, event ->
                         when (event) {
                             Lifecycle.Event.ON_START -> {
+                                claimForegroundOwner(ownerToken)
                                 GamingOverlayService.setAppForeground(true)
                                 GoogleAdMobManager.setAppForeground(inForeground = true, anotherAppInForeground = false)
                                 InterstitialAdManager.onAppForegrounded()
                             }
                             Lifecycle.Event.ON_RESUME -> {
+                                claimForegroundOwner(ownerToken)
                                 GamingOverlayService.setAppForeground(true)
                                 GoogleAdMobManager.setAppForeground(inForeground = true, anotherAppInForeground = false)
                                 PowerEfficiencyEngine.onAppLifecycleChanged(applicationContext, isBackgrounded = false)
@@ -388,29 +414,38 @@ class MainActivity : ComponentActivity() {
                             }
                             Lifecycle.Event.ON_PAUSE -> {
                                 hasPausedSinceInitialStart = true
-                                GamingOverlayService.setAppForeground(false)
-                                GoogleAdMobManager.setAppForeground(inForeground = false, anotherAppInForeground = true)
-                                PowerEfficiencyEngine.onAppLifecycleChanged(applicationContext, isBackgrounded = true)
-                                InterstitialAdManager.onAppBackgrounded()
-                                viewModel.stopSmartAimSensors()
-                                viewModel.releaseTransientUiCaches()
+                                if (isCurrentForegroundOwner(ownerToken)) {
+                                    GamingOverlayService.setAppForeground(false)
+                                    GoogleAdMobManager.setAppForeground(inForeground = false, anotherAppInForeground = true)
+                                    PowerEfficiencyEngine.onAppLifecycleChanged(applicationContext, isBackgrounded = true)
+                                    InterstitialAdManager.onAppBackgrounded()
+                                    viewModel.stopSmartAimSensors()
+                                    viewModel.releaseTransientUiCaches()
+                                }
                             }
                             Lifecycle.Event.ON_STOP -> {
-                                GamingOverlayService.setAppForeground(false)
-                                GoogleAdMobManager.setAppForeground(inForeground = false, anotherAppInForeground = true)
-                                PowerEfficiencyEngine.onAppLifecycleChanged(applicationContext, isBackgrounded = true)
-                                InterstitialAdManager.onAppBackgrounded()
+                                if (isCurrentForegroundOwner(ownerToken)) {
+                                    GamingOverlayService.setAppForeground(false)
+                                    GoogleAdMobManager.setAppForeground(inForeground = false, anotherAppInForeground = true)
+                                    PowerEfficiencyEngine.onAppLifecycleChanged(applicationContext, isBackgrounded = true)
+                                    InterstitialAdManager.onAppBackgrounded()
+                                }
                             }
                             else -> {}
                         }
                     }
+                    if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                        claimForegroundOwner(ownerToken)
+                        GoogleAdMobManager.setAppForeground(inForeground = true, anotherAppInForeground = false)
+                    }
                     lifecycleOwner.lifecycle.addObserver(observer)
                     onDispose {
-                        GamingOverlayService.setAppForeground(false)
-                        GoogleAdMobManager.setAppForeground(inForeground = false, anotherAppInForeground = false)
-                        PowerEfficiencyEngine.onAppLifecycleChanged(applicationContext, isBackgrounded = true)
-                        InterstitialAdManager.onAppBackgrounded()
-                        viewModel.stopSmartAimSensors()
+                        if (releaseForegroundOwnerIfMatch(ownerToken, inForeground = false, anotherAppInForeground = false)) {
+                            GamingOverlayService.setAppForeground(false)
+                            PowerEfficiencyEngine.onAppLifecycleChanged(applicationContext, isBackgrounded = true)
+                            InterstitialAdManager.onAppBackgrounded()
+                            viewModel.stopSmartAimSensors()
+                        }
                         lifecycleOwner.lifecycle.removeObserver(observer)
                     }
                 }
@@ -509,7 +544,9 @@ class MainActivity : ComponentActivity() {
                     adManagerState.consentStatus,
                     adManagerState.sdkInitStatus,
                     adManagerState.consentRetryAttempt,
-                    adManagerState.sdkInitRetryAttempt
+                    adManagerState.sdkInitRetryAttempt,
+                    adManagerState.readyAdaptersCount,
+                    adManagerState.totalAdaptersCount
                 ) {
                     when (
                         resolveStartupAdAction(
@@ -560,7 +597,27 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
-                        StartupAdAction.NONE -> Unit
+                        StartupAdAction.NONE -> {
+                            if (canStartAdsNow &&
+                                adManagerState.isNetworkAvailable &&
+                                adManagerState.canRequestAds &&
+                                adManagerState.isSdkInitialized &&
+                                adManagerState.totalAdaptersCount > 0 &&
+                                adManagerState.readyAdaptersCount == 0
+                            ) {
+                                if (!ConsentManager.shouldRequeryZeroReadyAdapters()) {
+                                    delay(31_000L)
+                                }
+                                if (ConsentManager.shouldRequeryZeroReadyAdapters() &&
+                                    GoogleAdMobManager.refreshNetworkStatus(applicationContext)
+                                ) {
+                                    GoogleAdMobManager.initializeMobileAdsIfPermitted(
+                                        applicationContext,
+                                        forceRetry = false
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 

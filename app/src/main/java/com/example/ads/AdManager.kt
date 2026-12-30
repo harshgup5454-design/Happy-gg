@@ -62,19 +62,22 @@ object AdMobConfig {
         get() = if (IS_TEST_MODE) TEST_INTERSTITIAL_UNIT_ID else PROD_INTERSTITIAL_UNIT_ID
 }
 
-enum class AdScreenLocation {
-    HOME_DASHBOARD,
-    REPORTS_BANNER,
-    REPORTS_NATIVE_SPONSORED,
-    GAME_SPACE,
-    TOOLS_HUB,
-    AIM_TRAINER,
-    BENCHMARK_LAB,
-    DEVICE_DIAGNOSTICS,
-    NETWORK_TOOLS,
-    FLOATING_OVERLAY,
-    SETTINGS_OR_PERMISSIONS,
-    LOADING_OR_DIALOG
+enum class AdScreenLocation(val placementId: String) {
+    HOME_DASHBOARD("home_dashboard_banner"),
+    REPORTS_BANNER("reports_banner"),
+    REPORTS_NATIVE_SPONSORED("reports_native_sponsored"),
+    GAME_SPACE("game_space_banner"),
+    TOOLS_HUB("tools_hub_banner"),
+    AIM_TRAINER("aim_trainer_banner"),
+    BENCHMARK_LAB("benchmark_lab_banner"),
+    DEVICE_DIAGNOSTICS("device_diagnostics_banner"),
+    NETWORK_TOOLS("network_tools_banner"),
+    FLOATING_OVERLAY("floating_overlay_blocked"),
+    SETTINGS_OR_PERMISSIONS("settings_permissions_blocked"),
+    LOADING_OR_DIALOG("loading_dialog_blocked");
+
+    val isNativePlacement: Boolean
+        get() = this == REPORTS_NATIVE_SPONSORED
 }
 
 data class AdVisibilityContext(
@@ -128,23 +131,56 @@ enum class AdConsentStatus {
     ERROR
 }
 
+internal fun newAppSessionId(): String =
+    java.util.UUID.randomUUID().toString().replace("-", "").take(8)
+
+enum class AdPipelineDiagnosticState(val code: String, val label: String) {
+    NO_REQUEST_CREATED("A", "No request created"),
+    REQUEST_CREATED_NOT_SUBMITTED("B", "Request created, not submitted"),
+    SUBMITTED_NO_FILL("C", "Submitted -> Google NO_FILL"),
+    LOADED_NOT_RENDERED("D", "Loaded (onAdLoaded), not rendered"),
+    LOADED_THEN_HIDDEN_OR_DESTROYED("E", "Loaded, then hidden/destroyed"),
+    REQUEST_IN_FLIGHT("F", "Submitted -> awaiting AdMob"),
+    SUBMITTED_ERROR("G", "Submitted -> AdMob error"),
+    LOADED_AND_RENDERED("OK", "Loaded & rendered")
+}
+
 data class AdPlacementDiagnostics(
     val location: AdScreenLocation,
+    val placementId: String = location.placementId,
+    val sessionId: String = "",
+    val adUnitId: String = "",
     val status: AdLoadStatus = AdLoadStatus.IDLE,
     val requestsCount: Int = 0,
     val loadedCount: Int = 0,
     val noFillCount: Int = 0,
     val failedCount: Int = 0,
     val refreshFailedCount: Int = 0,
+    val adRequestCreated: Boolean = false,
+    val adRequestSubmitted: Boolean = false,
+    val lastRequestWallTimeMs: Long? = null,
+    val lastRequestResult: String = "IDLE",
     val lastErrorCode: Int? = null,
+    val lastErrorDomain: String? = null,
     val lastErrorMessage: String? = null,
     val lastErrorIsNoFill: Boolean = false,
     val lastSuccessfulLoadWallTimeMs: Long? = null,
     val lastFailureWallTimeMs: Long? = null,
-    val suppressionReason: String? = null
+    val suppressionReason: String? = null,
+    val adViewAttachedToWindow: Boolean = false,
+    val adViewWidthPx: Int = 0,
+    val adViewHeightPx: Int = 0,
+    val containerVisible: Boolean = false,
+    val containerHeightPx: Int = 0,
+    val hasRenderTelemetry: Boolean = false,
+    val wasDestroyedAfterLoad: Boolean = false,
+    val wasHiddenAfterLoad: Boolean = false,
+    val retryAttempt: Int = 0,
+    val nextRetryWallTimeMs: Long? = null
 )
 
 data class AdManagerState(
+    val appSessionId: String = newAppSessionId(),
     val isSdkInitialized: Boolean = false,
     val sdkInitStatus: AdSdkInitStatus = AdSdkInitStatus.PENDING,
     val canRequestAds: Boolean = false,
@@ -178,14 +214,73 @@ data class AdManagerState(
     val placementDiagnostics: Map<AdScreenLocation, AdPlacementDiagnostics> = emptyMap()
 ) {
     fun diagnosticsFor(location: AdScreenLocation): AdPlacementDiagnostics {
-        placementDiagnostics[location]?.let { return it }
+        placementDiagnostics[location]?.let { existing ->
+            return if (existing.sessionId.isNotBlank() && existing.adUnitId.isNotBlank()) {
+                existing
+            } else {
+                existing.copy(
+                    sessionId = existing.sessionId.ifBlank { appSessionId },
+                    adUnitId = existing.adUnitId.ifBlank {
+                        if (location.isNativePlacement) AdMobConfig.currentNativeAdUnitId else AdMobConfig.currentBannerAdUnitId
+                    }
+                )
+            }
+        }
         val fallbackStatus = when (location) {
             AdScreenLocation.HOME_DASHBOARD -> homeBannerStatus
             AdScreenLocation.REPORTS_BANNER -> reportsBannerStatus
             AdScreenLocation.REPORTS_NATIVE_SPONSORED -> nativeSponsoredStatus
             else -> if (lastBannerLocation == location) lastBannerStatus else AdLoadStatus.IDLE
         }
-        return AdPlacementDiagnostics(location = location, status = fallbackStatus)
+        val defaultUnitId = if (location.isNativePlacement) {
+            AdMobConfig.currentNativeAdUnitId
+        } else {
+            AdMobConfig.currentBannerAdUnitId
+        }
+        return AdPlacementDiagnostics(
+            location = location,
+            placementId = location.placementId,
+            sessionId = appSessionId,
+            adUnitId = defaultUnitId,
+            status = fallbackStatus
+        )
+    }
+
+    fun evaluatePlacementPipelineState(location: AdScreenLocation): AdPipelineDiagnosticState {
+        val diag = diagnosticsFor(location)
+        if (diag.wasDestroyedAfterLoad || diag.wasHiddenAfterLoad) {
+            return AdPipelineDiagnosticState.LOADED_THEN_HIDDEN_OR_DESTROYED
+        }
+        if (diag.adRequestCreated && !diag.adRequestSubmitted && diag.status != AdLoadStatus.LOADED) {
+            return AdPipelineDiagnosticState.REQUEST_CREATED_NOT_SUBMITTED
+        }
+        if (diag.status == AdLoadStatus.NO_FILL ||
+            (diag.adRequestSubmitted && diag.lastErrorIsNoFill && diag.status != AdLoadStatus.LOADED && diag.status != AdLoadStatus.LOADING)
+        ) {
+            return AdPipelineDiagnosticState.SUBMITTED_NO_FILL
+        }
+        if (diag.status == AdLoadStatus.LOADED) {
+            if (diag.hasRenderTelemetry) {
+                val rendered = diag.containerVisible &&
+                    diag.containerHeightPx > 0 &&
+                    if (location.isNativePlacement) {
+                        diag.adViewAttachedToWindow && diag.adViewWidthPx > 0
+                    } else {
+                        diag.adViewAttachedToWindow && diag.adViewWidthPx > 0 && diag.adViewHeightPx > 0
+                    }
+                if (!rendered) {
+                    return AdPipelineDiagnosticState.LOADED_NOT_RENDERED
+                }
+            }
+            return AdPipelineDiagnosticState.LOADED_AND_RENDERED
+        }
+        if (diag.adRequestSubmitted && diag.status == AdLoadStatus.LOADING) {
+            return AdPipelineDiagnosticState.REQUEST_IN_FLIGHT
+        }
+        if (diag.adRequestSubmitted && diag.status == AdLoadStatus.FAILED) {
+            return AdPipelineDiagnosticState.SUBMITTED_ERROR
+        }
+        return AdPipelineDiagnosticState.NO_REQUEST_CREATED
     }
 
     fun isLastGlobalErrorNoFill(): Boolean =
@@ -247,6 +342,11 @@ interface AdManager {
     val adState: StateFlow<AdManagerState>
 
     fun isAdFreeEntitled(): Boolean
+
+    fun canDisplayBannerContainer(visibilityContext: AdVisibilityContext): Boolean =
+        explainContainerHiddenReason(visibilityContext) == null
+
+    fun explainContainerHiddenReason(visibilityContext: AdVisibilityContext): String? = null
 
     fun canDisplayAds(visibilityContext: AdVisibilityContext): Boolean
 
@@ -311,6 +411,39 @@ interface AdManager {
         recordSuppressionReason(reason)
     }
 
+    fun recordPlacementRequestCreated(location: AdScreenLocation, adUnitId: String) {}
+
+    fun recordPlacementRequestSubmitted(location: AdScreenLocation, adUnitId: String) {}
+
+    fun recordPlacementErrorDetail(
+        location: AdScreenLocation,
+        errorCode: Int?,
+        errorDomain: String?,
+        errorMessage: String?,
+        markNotSubmitted: Boolean = false
+    ) {}
+
+    fun recordPlacementRetrySchedule(
+        location: AdScreenLocation,
+        retryAttempt: Int,
+        nextRetryWallTimeMs: Long?
+    ) {}
+
+    fun recordPlacementRenderState(
+        location: AdScreenLocation,
+        adViewAttachedToWindow: Boolean,
+        adViewWidthPx: Int,
+        adViewHeightPx: Int,
+        containerVisible: Boolean,
+        containerHeightPx: Int
+    ) {}
+
+    fun recordPlacementLifecycleEvent(
+        location: AdScreenLocation,
+        wasDestroyedAfterLoad: Boolean? = null,
+        wasHiddenAfterLoad: Boolean? = null
+    ) {}
+
     fun setAppForeground(inForeground: Boolean, anotherAppInForeground: Boolean = !inForeground) {}
 }
 
@@ -346,19 +479,13 @@ open class DefaultAdManager(
         }
     }
 
-    override fun explainCannotDisplayReason(visibilityContext: AdVisibilityContext): String? {
+    override fun explainContainerHiddenReason(visibilityContext: AdVisibilityContext): String? {
         val state = _adState.value
-        if (!state.canRequestAds) return "CONSENT_NOT_READY (${state.consentStatusMessage})"
-        if (!state.isNetworkAvailable) return "OFFLINE (no active internet network)"
         if (!state.isAppInForeground || !visibilityContext.isAppInForeground) {
             return "APP_NOT_IN_FOREGROUND"
         }
         if (state.isAnotherAppInForeground || visibilityContext.isAnotherAppInForeground) {
             return "OTHER_APP_IN_FOREGROUND"
-        }
-
-        if (visibilityContext.location == AdScreenLocation.REPORTS_NATIVE_SPONSORED && isProEntitlementActive()) {
-            return "PRO_ENTITLED (native sponsored hidden)"
         }
 
         val isAllowedLocation = when (visibilityContext.location) {
@@ -377,8 +504,13 @@ open class DefaultAdManager(
         }
         if (!isAllowedLocation) return "DISALLOWED_LOCATION (${visibilityContext.location})"
 
-        // Game Mode, Gaming Slider, Floating Overlay handle/HUD, and Smart Mode selection
-        // never suppress in-app ads while ZeroX Boost itself is in the foreground.
+        if (state.consentStatus == AdConsentStatus.NOT_GRANTED) {
+            return "CONSENT_NOT_GRANTED (${state.consentStatusMessage})"
+        }
+
+        // Game Mode, Gaming Slider, Floating Overlay handle/HUD, Smart Mode selection,
+        // NO_FILL / FAILED / LOADING ad states, and UMP/SDK warmup never hide the
+        // permitted in-app banner container while ZeroX Boost is in the foreground.
         if (visibilityContext.isScanning) return "SCANNING_ACTIVE"
         if (visibilityContext.isLabRunning) return "LAB_RUNNING"
         if (visibilityContext.isSpeedTesting) return "SPEED_TEST_ACTIVE"
@@ -390,6 +522,21 @@ open class DefaultAdManager(
             visibilityContext.thermalSeverity == ProtectionSeverity.CRITICAL
         ) {
             return "THERMAL_PROTECTION_${visibilityContext.thermalSeverity.name}"
+        }
+
+        return null
+    }
+
+    override fun explainCannotDisplayReason(visibilityContext: AdVisibilityContext): String? {
+        val containerHiddenReason = explainContainerHiddenReason(visibilityContext)
+        if (containerHiddenReason != null) return containerHiddenReason
+
+        val state = _adState.value
+        if (!state.canRequestAds) return "CONSENT_NOT_READY (${state.consentStatusMessage})"
+        if (!state.isNetworkAvailable) return "OFFLINE (no active internet network)"
+
+        if (visibilityContext.location == AdScreenLocation.REPORTS_NATIVE_SPONSORED && isProEntitlementActive()) {
+            return "PRO_ENTITLED (native sponsored hidden)"
         }
 
         return null
@@ -655,7 +802,13 @@ open class DefaultAdManager(
     override fun buildAdRequest(): AdRequest = AdRequest.Builder().build()
 
     override fun loadBannerAd(adView: AdView) {
-        adView.loadAd(buildAdRequest())
+        val request = buildAdRequest()
+        try {
+            adView.loadAd(request)
+        } catch (t: Throwable) {
+            Log.e("ZeroXAds", "AdView.loadAd threw synchronously for unit=${adView.adUnitId}: ${t.message}", t)
+            throw t
+        }
     }
 
     override fun recordBannerStatus(
@@ -688,16 +841,33 @@ open class DefaultAdManager(
             }
 
             val existingDiag = current.diagnosticsFor(location)
+            val resultLabel = when (status) {
+                AdLoadStatus.LOADING -> "SUBMITTED"
+                AdLoadStatus.LOADED -> "LOADED"
+                AdLoadStatus.NO_FILL -> "NO_FILL"
+                AdLoadStatus.FAILED -> "FAILED"
+                AdLoadStatus.SUPPRESSED -> "SUPPRESSED"
+                AdLoadStatus.UNAVAILABLE_OFFLINE -> "OFFLINE"
+                AdLoadStatus.IDLE -> "IDLE"
+            }
             val updatedDiag = existingDiag.copy(
                 status = status,
                 requestsCount = if (status == AdLoadStatus.LOADING) existingDiag.requestsCount + 1 else existingDiag.requestsCount,
                 loadedCount = if (status == AdLoadStatus.LOADED) existingDiag.loadedCount + 1 else existingDiag.loadedCount,
                 noFillCount = if (status == AdLoadStatus.NO_FILL) existingDiag.noFillCount + 1 else existingDiag.noFillCount,
                 failedCount = if (status == AdLoadStatus.FAILED) existingDiag.failedCount + 1 else existingDiag.failedCount,
+                adRequestCreated = existingDiag.adRequestCreated || status == AdLoadStatus.LOADING || status == AdLoadStatus.LOADED || status == AdLoadStatus.NO_FILL || status == AdLoadStatus.FAILED,
+                adRequestSubmitted = existingDiag.adRequestSubmitted || status == AdLoadStatus.LOADING || status == AdLoadStatus.LOADED || status == AdLoadStatus.NO_FILL || status == AdLoadStatus.FAILED,
+                lastRequestWallTimeMs = if (status == AdLoadStatus.LOADING) nowWall else existingDiag.lastRequestWallTimeMs,
+                lastRequestResult = resultLabel,
                 lastErrorCode = when (status) {
                     AdLoadStatus.LOADED -> null
                     AdLoadStatus.NO_FILL, AdLoadStatus.FAILED -> errorCode ?: existingDiag.lastErrorCode
                     else -> existingDiag.lastErrorCode
+                },
+                lastErrorDomain = when (status) {
+                    AdLoadStatus.LOADED -> null
+                    else -> existingDiag.lastErrorDomain
                 },
                 lastErrorMessage = when (status) {
                     AdLoadStatus.LOADED -> null
@@ -717,7 +887,11 @@ open class DefaultAdManager(
                     nowWall
                 } else {
                     existingDiag.lastFailureWallTimeMs
-                }
+                },
+                wasDestroyedAfterLoad = if (status == AdLoadStatus.LOADED || status == AdLoadStatus.LOADING) false else existingDiag.wasDestroyedAfterLoad,
+                wasHiddenAfterLoad = if (status == AdLoadStatus.LOADED || status == AdLoadStatus.LOADING) false else existingDiag.wasHiddenAfterLoad,
+                nextRetryWallTimeMs = if (status == AdLoadStatus.LOADED || status == AdLoadStatus.LOADING) null else existingDiag.nextRetryWallTimeMs,
+                retryAttempt = if (status == AdLoadStatus.LOADED) 0 else existingDiag.retryAttempt
             )
 
             current.copy(
@@ -754,10 +928,18 @@ open class DefaultAdManager(
                     status = AdLoadStatus.LOADED,
                     requestsCount = existingDiag.requestsCount + 1,
                     loadedCount = existingDiag.loadedCount + 1,
+                    adRequestCreated = true,
+                    adRequestSubmitted = true,
+                    lastRequestResult = "LOADED",
                     lastErrorCode = null,
+                    lastErrorDomain = null,
                     lastErrorMessage = null,
                     lastErrorIsNoFill = false,
-                    lastSuccessfulLoadWallTimeMs = nowWall
+                    lastSuccessfulLoadWallTimeMs = nowWall,
+                    wasDestroyedAfterLoad = false,
+                    wasHiddenAfterLoad = false,
+                    retryAttempt = 0,
+                    nextRetryWallTimeMs = null
                 )
             } else {
                 existingDiag.copy(
@@ -772,6 +954,9 @@ open class DefaultAdManager(
                     noFillCount = if (isNoFill) existingDiag.noFillCount + 1 else existingDiag.noFillCount,
                     failedCount = if (!isNoFill) existingDiag.failedCount + 1 else existingDiag.failedCount,
                     refreshFailedCount = existingDiag.refreshFailedCount + 1,
+                    adRequestCreated = true,
+                    adRequestSubmitted = true,
+                    lastRequestResult = if (isNoFill) "NO_FILL" else "FAILED",
                     lastErrorCode = errorCode ?: existingDiag.lastErrorCode,
                     lastErrorMessage = errorMessage ?: existingDiag.lastErrorMessage,
                     lastErrorIsNoFill = isNoFill,
@@ -834,16 +1019,33 @@ open class DefaultAdManager(
 
             val location = AdScreenLocation.REPORTS_NATIVE_SPONSORED
             val existingDiag = current.diagnosticsFor(location)
+            val resultLabel = when (status) {
+                AdLoadStatus.LOADING -> "SUBMITTED"
+                AdLoadStatus.LOADED -> "LOADED"
+                AdLoadStatus.NO_FILL -> "NO_FILL"
+                AdLoadStatus.FAILED -> "FAILED"
+                AdLoadStatus.SUPPRESSED -> "SUPPRESSED"
+                AdLoadStatus.UNAVAILABLE_OFFLINE -> "OFFLINE"
+                AdLoadStatus.IDLE -> "IDLE"
+            }
             val updatedDiag = existingDiag.copy(
                 status = status,
                 requestsCount = if (status == AdLoadStatus.LOADING) existingDiag.requestsCount + 1 else existingDiag.requestsCount,
                 loadedCount = if (status == AdLoadStatus.LOADED) existingDiag.loadedCount + 1 else existingDiag.loadedCount,
                 noFillCount = if (status == AdLoadStatus.NO_FILL) existingDiag.noFillCount + 1 else existingDiag.noFillCount,
                 failedCount = if (status == AdLoadStatus.FAILED) existingDiag.failedCount + 1 else existingDiag.failedCount,
+                adRequestCreated = existingDiag.adRequestCreated || status == AdLoadStatus.LOADING || status == AdLoadStatus.LOADED || status == AdLoadStatus.NO_FILL || status == AdLoadStatus.FAILED,
+                adRequestSubmitted = existingDiag.adRequestSubmitted || status == AdLoadStatus.LOADING || status == AdLoadStatus.LOADED || status == AdLoadStatus.NO_FILL || status == AdLoadStatus.FAILED,
+                lastRequestWallTimeMs = if (status == AdLoadStatus.LOADING) nowWall else existingDiag.lastRequestWallTimeMs,
+                lastRequestResult = resultLabel,
                 lastErrorCode = when (status) {
                     AdLoadStatus.LOADED -> null
                     AdLoadStatus.NO_FILL, AdLoadStatus.FAILED -> errorCode ?: existingDiag.lastErrorCode
                     else -> existingDiag.lastErrorCode
+                },
+                lastErrorDomain = when (status) {
+                    AdLoadStatus.LOADED -> null
+                    else -> existingDiag.lastErrorDomain
                 },
                 lastErrorMessage = when (status) {
                     AdLoadStatus.LOADED -> null
@@ -863,7 +1065,11 @@ open class DefaultAdManager(
                     nowWall
                 } else {
                     existingDiag.lastFailureWallTimeMs
-                }
+                },
+                wasDestroyedAfterLoad = if (status == AdLoadStatus.LOADED || status == AdLoadStatus.LOADING) false else existingDiag.wasDestroyedAfterLoad,
+                wasHiddenAfterLoad = if (status == AdLoadStatus.LOADED || status == AdLoadStatus.LOADING) false else existingDiag.wasHiddenAfterLoad,
+                nextRetryWallTimeMs = if (status == AdLoadStatus.LOADED || status == AdLoadStatus.LOADING) null else existingDiag.nextRetryWallTimeMs,
+                retryAttempt = if (status == AdLoadStatus.LOADED) 0 else existingDiag.retryAttempt
             )
 
             current.copy(
@@ -903,6 +1109,138 @@ open class DefaultAdManager(
                     lastSuppressionReason = nextGlobalReason,
                     placementDiagnostics = updatedMap
                 )
+            }
+        }
+    }
+
+    override fun recordPlacementRequestCreated(location: AdScreenLocation, adUnitId: String) {
+        val nowWall = System.currentTimeMillis()
+        _adState.update { current ->
+            val existingDiag = current.diagnosticsFor(location)
+            val updatedDiag = existingDiag.copy(
+                adUnitId = adUnitId.ifBlank { existingDiag.adUnitId },
+                adRequestCreated = true,
+                adRequestSubmitted = false,
+                lastRequestWallTimeMs = nowWall,
+                lastRequestResult = "REQUEST_CREATED"
+            )
+            current.copy(placementDiagnostics = current.placementDiagnostics + (location to updatedDiag))
+        }
+    }
+
+    override fun recordPlacementRequestSubmitted(location: AdScreenLocation, adUnitId: String) {
+        val nowWall = System.currentTimeMillis()
+        _adState.update { current ->
+            val existingDiag = current.diagnosticsFor(location)
+            val updatedDiag = existingDiag.copy(
+                adUnitId = adUnitId.ifBlank { existingDiag.adUnitId },
+                adRequestCreated = true,
+                adRequestSubmitted = true,
+                lastRequestWallTimeMs = nowWall,
+                lastRequestResult = if (existingDiag.status == AdLoadStatus.LOADED) "REFRESH_SUBMITTED" else "SUBMITTED",
+                wasDestroyedAfterLoad = false,
+                wasHiddenAfterLoad = false,
+                nextRetryWallTimeMs = null
+            )
+            current.copy(placementDiagnostics = current.placementDiagnostics + (location to updatedDiag))
+        }
+    }
+
+    override fun recordPlacementErrorDetail(
+        location: AdScreenLocation,
+        errorCode: Int?,
+        errorDomain: String?,
+        errorMessage: String?,
+        markNotSubmitted: Boolean
+    ) {
+        val nowWall = System.currentTimeMillis()
+        _adState.update { current ->
+            val existingDiag = current.diagnosticsFor(location)
+            val updatedDiag = existingDiag.copy(
+                adRequestSubmitted = if (markNotSubmitted) false else existingDiag.adRequestSubmitted,
+                lastErrorCode = errorCode ?: existingDiag.lastErrorCode,
+                lastErrorDomain = errorDomain ?: existingDiag.lastErrorDomain,
+                lastErrorMessage = errorMessage ?: existingDiag.lastErrorMessage,
+                lastRequestResult = if (markNotSubmitted) "NOT_SUBMITTED" else existingDiag.lastRequestResult,
+                lastFailureWallTimeMs = nowWall
+            )
+            current.copy(placementDiagnostics = current.placementDiagnostics + (location to updatedDiag))
+        }
+    }
+
+    override fun recordPlacementRetrySchedule(
+        location: AdScreenLocation,
+        retryAttempt: Int,
+        nextRetryWallTimeMs: Long?
+    ) {
+        _adState.update { current ->
+            val existingDiag = current.diagnosticsFor(location)
+            if (existingDiag.retryAttempt == retryAttempt &&
+                existingDiag.nextRetryWallTimeMs == nextRetryWallTimeMs &&
+                current.placementDiagnostics.containsKey(location)
+            ) {
+                current
+            } else {
+                val updatedDiag = existingDiag.copy(
+                    retryAttempt = retryAttempt,
+                    nextRetryWallTimeMs = nextRetryWallTimeMs
+                )
+                current.copy(placementDiagnostics = current.placementDiagnostics + (location to updatedDiag))
+            }
+        }
+    }
+
+    override fun recordPlacementRenderState(
+        location: AdScreenLocation,
+        adViewAttachedToWindow: Boolean,
+        adViewWidthPx: Int,
+        adViewHeightPx: Int,
+        containerVisible: Boolean,
+        containerHeightPx: Int
+    ) {
+        _adState.update { current ->
+            val existingDiag = current.diagnosticsFor(location)
+            val isRenderedCleanly = existingDiag.status == AdLoadStatus.LOADED &&
+                containerVisible &&
+                containerHeightPx > 0 &&
+                if (location.isNativePlacement) {
+                    adViewAttachedToWindow && adViewWidthPx > 0
+                } else {
+                    adViewAttachedToWindow && adViewWidthPx > 0 && adViewHeightPx > 0
+                }
+            val updatedDiag = existingDiag.copy(
+                adViewAttachedToWindow = adViewAttachedToWindow,
+                adViewWidthPx = adViewWidthPx,
+                adViewHeightPx = adViewHeightPx,
+                containerVisible = containerVisible,
+                containerHeightPx = containerHeightPx,
+                hasRenderTelemetry = true,
+                wasHiddenAfterLoad = if (isRenderedCleanly) false else existingDiag.wasHiddenAfterLoad,
+                wasDestroyedAfterLoad = if (isRenderedCleanly) false else existingDiag.wasDestroyedAfterLoad
+            )
+            if (updatedDiag == existingDiag && current.placementDiagnostics.containsKey(location)) {
+                current
+            } else {
+                current.copy(placementDiagnostics = current.placementDiagnostics + (location to updatedDiag))
+            }
+        }
+    }
+
+    override fun recordPlacementLifecycleEvent(
+        location: AdScreenLocation,
+        wasDestroyedAfterLoad: Boolean?,
+        wasHiddenAfterLoad: Boolean?
+    ) {
+        _adState.update { current ->
+            val existingDiag = current.diagnosticsFor(location)
+            val updatedDiag = existingDiag.copy(
+                wasDestroyedAfterLoad = wasDestroyedAfterLoad ?: existingDiag.wasDestroyedAfterLoad,
+                wasHiddenAfterLoad = wasHiddenAfterLoad ?: existingDiag.wasHiddenAfterLoad
+            )
+            if (updatedDiag == existingDiag && current.placementDiagnostics.containsKey(location)) {
+                current
+            } else {
+                current.copy(placementDiagnostics = current.placementDiagnostics + (location to updatedDiag))
             }
         }
     }

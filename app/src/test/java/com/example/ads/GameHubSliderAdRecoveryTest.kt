@@ -471,7 +471,9 @@ class GameHubSliderAdRecoveryTest {
             manager.completeNativeFailed(AdRequest.ERROR_CODE_NO_FILL, "No fill")
         }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("recovery_banner").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("recovery_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("recovery_banner_standby").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("recovery_banner_creative").assertDoesNotExist()
         composeTestRule.onNodeWithTag("recovery_native").assertDoesNotExist()
 
         // Background to another app while in NO_FILL state -> zero requests sent
@@ -639,7 +641,9 @@ class GameHubSliderAdRecoveryTest {
         composeTestRule.waitForIdle()
         assertEquals(1, manager.bannerRequestCount)
         assertEquals(1, manager.nativeRequestCount)
-        composeTestRule.onNodeWithTag("gated_banner").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("gated_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("gated_banner_standby").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("gated_banner_creative").assertDoesNotExist()
         composeTestRule.onNodeWithTag("gated_native").assertDoesNotExist()
 
         // Network reconnects -> triggers recovery request automatically and restores ads

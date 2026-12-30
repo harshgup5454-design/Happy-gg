@@ -152,16 +152,20 @@ class BannerPostLoadRecoveryTest {
         assertFalse((adView.parent as View).dispatchTouchEvent(touchEvent))
         touchEvent.recycle()
         assertTrue(adView.minimumHeight > 0)
-        assertEquals(listOf(false), visibilityHistory)
-        composeTestRule.onNodeWithTag("home_banner").assertDoesNotExist()
+        assertEquals(listOf(true), visibilityHistory)
+        composeTestRule.onNodeWithTag("home_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("home_banner_standby").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("home_banner_creative").assertDoesNotExist()
 
         composeTestRule.runOnUiThread { manager.fireLoaded() }
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("home_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("home_banner_creative").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("home_banner_standby").assertDoesNotExist()
         assertEquals(1f, adView.alpha, 0.01f)
         assertTrue(adView.isClickable)
-        assertEquals(listOf(false, true), visibilityHistory)
+        assertEquals(listOf(true), visibilityHistory)
         assertEquals(AdLoadStatus.LOADED, manager.adState.value.homeBannerStatus)
     }
 
@@ -247,13 +251,15 @@ class BannerPostLoadRecoveryTest {
         assertEquals(View.VISIBLE, manager.visibilitiesAtLoadCall[1])
         assertSame(initialAdView, manager.seenAdViews.single())
 
-        // 2. If the explicit recovery retry ALSO fails -> collapse the empty/black container immediately
+        // 2. If the explicit recovery retry ALSO fails -> hide creative view while keeping permitted dock container visible
         composeTestRule.runOnUiThread {
             manager.fireFailed(AdRequest.ERROR_CODE_INTERNAL_ERROR, "Internal error during refresh")
         }
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("home_dock_banner").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("home_dock_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("home_dock_banner_standby").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("home_dock_banner_creative").assertDoesNotExist()
         assertEquals(View.GONE, initialAdView.visibility)
         assertEquals(AdLoadStatus.FAILED, manager.adState.value.homeBannerStatus)
         val collapsedDiag = manager.adState.value.diagnosticsFor(AdScreenLocation.HOME_DASHBOARD)
@@ -306,12 +312,14 @@ class BannerPostLoadRecoveryTest {
         composeTestRule.waitForIdle()
         assertEquals(2, manager.loadRequestsCount)
 
-        // Explicit recovery refresh never invokes callback -> 25s watchdog triggers & collapses container
+        // Explicit recovery refresh never invokes callback -> 25s watchdog triggers & hides stale creative while keeping container ready
         ShadowSystemClock.advanceBy(Duration.ofMillis(26_000L))
         composeTestRule.mainClock.advanceTimeBy(26_000L)
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("timeout_banner").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("timeout_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("timeout_banner_standby").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("timeout_banner_creative").assertDoesNotExist()
         assertEquals(AdLoadStatus.FAILED, manager.adState.value.homeBannerStatus)
         assertEquals(-2, manager.adState.value.diagnosticsFor(AdScreenLocation.HOME_DASHBOARD).lastErrorCode)
 

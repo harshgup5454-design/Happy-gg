@@ -2,6 +2,8 @@ package com.example.ads
 
 import android.app.Activity
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import com.example.BuildConfig
@@ -25,6 +27,7 @@ object ConsentManager {
 
     private const val TAG = "ZeroXAds"
     private const val CONSENT_IN_FLIGHT_TIMEOUT_MS = 30_000L
+    private const val CONSENT_CALLBACK_WATCHDOG_MS = 20_000L
     private const val INIT_IN_FLIGHT_TIMEOUT_MS = 30_000L
     private const val ZERO_ADAPTER_REQUERY_COOLDOWN_MS = 60_000L
     private const val CONSENT_STALE_REFRESH_MS = 6L * 60L * 60L * 1000L // 6 hours
@@ -34,6 +37,8 @@ object ConsentManager {
     private val isConsentFlowInFlight = AtomicBoolean(false)
     @Volatile
     private var consentFlowStartedElapsedMs = 0L
+    @Volatile
+    private var activeConsentAttemptToken = 0L
     @Volatile
     private var lastConsentCheckCompletedElapsedMs = 0L
     @Volatile
@@ -177,6 +182,40 @@ object ConsentManager {
             return
         }
         consentFlowStartedElapsedMs = now
+        val consentAttemptToken = ++activeConsentAttemptToken
+        initScope.launch {
+            kotlinx.coroutines.delay(CONSENT_CALLBACK_WATCHDOG_MS)
+            if (activeConsentAttemptToken == consentAttemptToken &&
+                isConsentFlowInFlight.compareAndSet(true, false)
+            ) {
+                consentFlowStartedElapsedMs = 0L
+                val timedOutAt = SystemClock.elapsedRealtime()
+                val info = runCatching { UserMessagingPlatform.getConsentInformation(appContext) }.getOrNull()
+                val canRequest = info != null && safeCanRequestAds(info)
+                val privacyRequired = isPrivacyOptionsRequired(appContext)
+                if (canRequest) {
+                    consecutiveConsentFailures = 0
+                    nextConsentRetryAllowedElapsedMs = 0L
+                    lastConsentCheckCompletedElapsedMs = timedOutAt
+                    Log.w(TAG, "UMP callback timed out after ${CONSENT_CALLBACK_WATCHDOG_MS / 1000}s; retaining prior-session consent")
+                    onConsentUpdated(
+                        true,
+                        privacyRequired,
+                        AdConsentStatus.GRANTED,
+                        "Consent active (UMP refresh timed out; prior consent kept)",
+                        null
+                    )
+                    initializeMobileAdsInBackground(appContext, onSdkStateChanged, forceRetry = forceSdkRetry)
+                } else {
+                    consecutiveConsentFailures += 1
+                    val backoffMs = computeInitBackoffMs(consecutiveConsentFailures)
+                    nextConsentRetryAllowedElapsedMs = timedOutAt + backoffMs
+                    val msg = "Consent check timed out after ${CONSENT_CALLBACK_WATCHDOG_MS / 1000}s (retry in ${backoffMs / 1000}s)"
+                    Log.w(TAG, msg)
+                    onConsentUpdated(false, privacyRequired, AdConsentStatus.ERROR, msg, "UMP consent callback timed out")
+                }
+            }
+        }
         try {
             val consentInformation = UserMessagingPlatform.getConsentInformation(appContext)
             val priorCanRequest = safeCanRequestAds(consentInformation)
@@ -219,6 +258,7 @@ object ConsentManager {
                 {
                     try {
                         if (activity.isFinishing || activity.isDestroyed) {
+                            activeConsentAttemptToken += 1
                             isConsentFlowInFlight.set(false)
                             consentFlowStartedElapsedMs = 0L
                             val canRequest = safeCanRequestAds(consentInformation)
@@ -232,6 +272,7 @@ object ConsentManager {
                             return@requestConsentInfoUpdate
                         }
                         UserMessagingPlatform.loadAndShowConsentFormIfRequired(activity) { loadAndShowError ->
+                            activeConsentAttemptToken += 1
                             isConsentFlowInFlight.set(false)
                             consentFlowStartedElapsedMs = 0L
                             val completedAt = SystemClock.elapsedRealtime()
@@ -272,6 +313,7 @@ object ConsentManager {
                             }
                         }
                     } catch (t: Throwable) {
+                        activeConsentAttemptToken += 1
                         isConsentFlowInFlight.set(false)
                         consentFlowStartedElapsedMs = 0L
                         val completedAt = SystemClock.elapsedRealtime()
@@ -299,6 +341,7 @@ object ConsentManager {
                     }
                 },
                 { requestConsentError ->
+                    activeConsentAttemptToken += 1
                     isConsentFlowInFlight.set(false)
                     consentFlowStartedElapsedMs = 0L
                     val completedAt = SystemClock.elapsedRealtime()
@@ -328,6 +371,7 @@ object ConsentManager {
                 }
             )
         } catch (t: Throwable) {
+            activeConsentAttemptToken += 1
             isConsentFlowInFlight.set(false)
             consentFlowStartedElapsedMs = 0L
             val failedAt = SystemClock.elapsedRealtime()
@@ -425,59 +469,66 @@ object ConsentManager {
                 }
             }
 
-            try {
-                if (BuildConfig.DEBUG && AdMobConfig.IS_TEST_MODE) {
-                    val requestConfig = RequestConfiguration.Builder()
-                        .setTestDeviceIds(listOf(com.google.android.gms.ads.AdRequest.DEVICE_ID_EMULATOR))
-                        .build()
-                    MobileAds.setRequestConfiguration(requestConfig)
-                }
-                MobileAds.initialize(appContext) { initStatus ->
-                    val statusMap = initStatus.adapterStatusMap
-                    val adapterStates = statusMap.values.map {
-                        it.initializationState to it.description.orEmpty()
+            val invokeMobileAdsInit: () -> Unit = {
+                try {
+                    if (BuildConfig.DEBUG && AdMobConfig.IS_TEST_MODE) {
+                        val requestConfig = RequestConfiguration.Builder()
+                            .setTestDeviceIds(listOf(com.google.android.gms.ads.AdRequest.DEVICE_ID_EMULATOR))
+                            .build()
+                        MobileAds.setRequestConfiguration(requestConfig)
                     }
-                    val evaluation = evaluateSdkInitializationStatus(
-                        adapterStates = adapterStates,
-                        isTestMode = AdMobConfig.IS_TEST_MODE
-                    )
-                    lastReadyAdapters = evaluation.readyAdaptersCount
-                    lastTotalAdapters = evaluation.totalAdaptersCount
-                    hasZeroReadyAdapters = evaluation.allowExplicitAdapterRequery
-                    lastZeroAdapterQueryElapsedMs = if (evaluation.allowExplicitAdapterRequery) {
-                        SystemClock.elapsedRealtime()
-                    } else {
-                        0L
+                    MobileAds.initialize(appContext) { initStatus ->
+                        val statusMap = initStatus.adapterStatusMap
+                        val adapterStates = statusMap.values.map {
+                            it.initializationState to it.description.orEmpty()
+                        }
+                        val evaluation = evaluateSdkInitializationStatus(
+                            adapterStates = adapterStates,
+                            isTestMode = AdMobConfig.IS_TEST_MODE
+                        )
+                        lastReadyAdapters = evaluation.readyAdaptersCount
+                        lastTotalAdapters = evaluation.totalAdaptersCount
+                        hasZeroReadyAdapters = evaluation.allowExplicitAdapterRequery
+                        lastZeroAdapterQueryElapsedMs = if (evaluation.allowExplicitAdapterRequery) {
+                            SystemClock.elapsedRealtime()
+                        } else {
+                            0L
+                        }
+                        lastSdkStatusMessage = evaluation.message
+                        consecutiveInitFailures = 0
+                        nextInitRetryAllowedElapsedMs = 0L
+                        initStartedElapsedMs = 0L
+                        isMobileAdsInitCompleted.set(true)
+                        isMobileAdsInitStarted.set(false)
+                        Log.w(TAG, evaluation.message)
+                        onSdkStateChanged(
+                            evaluation.sdkInitStatus,
+                            evaluation.isSdkInitialized,
+                            evaluation.readyAdaptersCount,
+                            evaluation.totalAdaptersCount,
+                            evaluation.message
+                        )
                     }
-                    lastSdkStatusMessage = evaluation.message
-                    consecutiveInitFailures = 0
-                    nextInitRetryAllowedElapsedMs = 0L
-                    initStartedElapsedMs = 0L
-                    isMobileAdsInitCompleted.set(true)
+                } catch (t: Throwable) {
                     isMobileAdsInitStarted.set(false)
-                    Log.w(TAG, evaluation.message)
-                    onSdkStateChanged(
-                        evaluation.sdkInitStatus,
-                        evaluation.isSdkInitialized,
-                        evaluation.readyAdaptersCount,
-                        evaluation.totalAdaptersCount,
-                        evaluation.message
-                    )
+                    initStartedElapsedMs = 0L
+                    if (!isMobileAdsInitCompleted.get()) {
+                        consecutiveInitFailures += 1
+                        val backoffMs = computeInitBackoffMs(consecutiveInitFailures)
+                        nextInitRetryAllowedElapsedMs = SystemClock.elapsedRealtime() + backoffMs
+                        val msg = "AdMob SDK init failed (attempt $consecutiveInitFailures, retry in ${backoffMs / 1000}s): ${t.message ?: "unavailable"}"
+                        lastSdkStatusMessage = msg
+                        Log.e(TAG, msg, t)
+                        onSdkStateChanged(AdSdkInitStatus.FAILED, false, 0, 0, msg)
+                    } else {
+                        Log.w(TAG, "AdMob SDK adapter re-query skipped after error: ${t.message}")
+                    }
                 }
-            } catch (t: Throwable) {
-                isMobileAdsInitStarted.set(false)
-                initStartedElapsedMs = 0L
-                if (!isMobileAdsInitCompleted.get()) {
-                    consecutiveInitFailures += 1
-                    val backoffMs = computeInitBackoffMs(consecutiveInitFailures)
-                    nextInitRetryAllowedElapsedMs = SystemClock.elapsedRealtime() + backoffMs
-                    val msg = "AdMob SDK init failed (attempt $consecutiveInitFailures, retry in ${backoffMs / 1000}s): ${t.message ?: "unavailable"}"
-                    lastSdkStatusMessage = msg
-                    Log.e(TAG, msg, t)
-                    onSdkStateChanged(AdSdkInitStatus.FAILED, false, 0, 0, msg)
-                } else {
-                    Log.w(TAG, "AdMob SDK adapter re-query skipped after error: ${t.message}")
-                }
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                invokeMobileAdsInit()
+            } else {
+                Handler(Looper.getMainLooper()).post(invokeMobileAdsInit)
             }
         }
     }
@@ -508,6 +559,7 @@ object ConsentManager {
         isMobileAdsInitCompleted.set(false)
         isConsentFlowInFlight.set(false)
         consentFlowStartedElapsedMs = 0L
+        activeConsentAttemptToken += 1
         lastConsentCheckCompletedElapsedMs = 0L
         consecutiveConsentFailures = 0
         nextConsentRetryAllowedElapsedMs = 0L

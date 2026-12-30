@@ -844,14 +844,16 @@ class PostSetupAdEligibilityRegressionTest {
             composeTestRule.onNodeWithTag("dashboard_ad_banner_slot").assertIsDisplayed()
             assertEquals(1, manager.bannerRequestCount)
 
-            // 9d. Temporary network loss suppresses/fails cleanly and reconnect triggers recovery automatically
+            // 9d. Temporary network loss hides ad creative cleanly while keeping permitted container in standby, and reconnect recovers automatically
             composeTestRule.runOnUiThread {
                 manager.completeBannerFailed(AdRequest.ERROR_CODE_NETWORK_ERROR, "Network lost")
             }
             setNetworkConnected(app, false)
             manager.refreshNetworkStatus(app)
             composeTestRule.waitForIdle()
-            composeTestRule.onNodeWithTag("dashboard_ad_banner_slot").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("dashboard_ad_banner_slot").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("dashboard_ad_banner_slot_standby").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("dashboard_ad_banner_slot_creative").assertDoesNotExist()
 
             setNetworkConnected(app, true)
             manager.refreshNetworkStatus(app)
@@ -860,6 +862,7 @@ class PostSetupAdEligibilityRegressionTest {
             composeTestRule.runOnUiThread { manager.completeBannerLoaded() }
             composeTestRule.waitForIdle()
             composeTestRule.onNodeWithTag("dashboard_ad_banner_slot").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("dashboard_ad_banner_slot_creative").assertIsDisplayed()
 
             viewModel.stopBenchmarkSession(app)
         } finally {

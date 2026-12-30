@@ -624,7 +624,9 @@ class SecondDayAdAvailabilityRegressionTest {
         setNetworkConnected(app, false)
         manager.refreshNetworkStatus(app)
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("net_banner").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("net_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("net_banner_standby").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("net_banner_creative").assertDoesNotExist()
         composeTestRule.onNodeWithTag("net_native").assertDoesNotExist()
 
         // Reconnect: must trigger zero-adapter forceRetry on SDK AND auto-recover both Banner & Native
@@ -817,6 +819,402 @@ class SecondDayAdAvailabilityRegressionTest {
         composeTestRule.onNodeWithText("NO_FILL [Code 3]", substring = true)
             .performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithText("App/SDK Error [Code 2]", substring = true)
+            .performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun scenario14_bannerContainerVisibilityRemainsPresentAcrossDay2WarmupNoFillGameModeSliderNavAndForegroundCycles() {
+        val manager = FakeDay2AdManager(initialReady = false).apply {
+            // Simulate Day 2 cold launch while UMP consent & SDK are still warming up (canRequestAds = false)
+            updateStateForTesting {
+                it.copy(
+                    canRequestAds = false,
+                    consentStatus = AdConsentStatus.CHECKING,
+                    isSdkInitialized = false,
+                    sdkInitStatus = AdSdkInitStatus.INITIALIZING
+                )
+            }
+        }
+        val lifecycleOwner = FakeLifecycleOwner(Lifecycle.State.RESUMED)
+        val viewModel = GameBoostViewModel(app)
+        val overlayController = startStandbyOverlay()
+        val overlayService = overlayController.get()
+        val activeTab = mutableIntStateOf(0)
+
+        try {
+            composeTestRule.setContent {
+                val autopilot by viewModel.autopilotState.collectAsState()
+                val isBenchmarking by viewModel.isBenchmarking.collectAsState()
+                val isRunning by GamingOverlayService.isServiceRunning.collectAsState()
+                val isExpanded by GamingOverlayService.isSidebarExpanded.collectAsState()
+                val isSessionOwned by GamingOverlayService.isSessionOwnedOverlay.collectAsState()
+                val suppressed = MainActivity.isSystemOverlaySuppressingAds(
+                    isServiceRunning = isRunning,
+                    isSidebarExpanded = isExpanded,
+                    isSessionOwnedOverlay = isSessionOwned,
+                    isAppInForeground = manager.adState.value.isAppInForeground
+                )
+                CompositionLocalProvider(
+                    LocalLifecycleOwner provides lifecycleOwner,
+                    LocalAdOverlaySuppressed provides suppressed
+                ) {
+                    GameBoostTheme {
+                        when (activeTab.intValue) {
+                            0 -> DashboardScreen(
+                                stats = DeviceStats(),
+                                networkStats = NetworkStats(),
+                                bottleneckAnalysis = null,
+                                isBenchmarking = isBenchmarking,
+                                autopilotState = autopilot,
+                                adManager = manager,
+                                onRunScanClick = {},
+                                onOpenChecklistClick = {}
+                            )
+                            1 -> GamingSpaceScreen(
+                                profiles = emptyList(),
+                                deviceStats = DeviceStats(),
+                                isBenchmarking = isBenchmarking,
+                                benchmarkSeconds = 0,
+                                benchmarkSessions = emptyList(),
+                                installedApps = emptyList(),
+                                isLoadingApps = false,
+                                adManager = manager,
+                                onRefreshApps = {},
+                                onAddGameToVault = { _, _ -> },
+                                onRemoveGameFromVault = {},
+                                onToggleFavorite = {},
+                                onUpdateFullProfile = {},
+                                onLaunchGame = { _, _ -> false },
+                                onStopSession = {},
+                                onOpenSidebarPreview = {}
+                            )
+                            else -> ToolsHubScreen(
+                                isGamingSessionActive = isBenchmarking,
+                                isAutopilotActive = autopilot.isSessionActive,
+                                adManager = manager,
+                                onNavigateToScan = {},
+                                onNavigateToNetwork = {},
+                                onNavigateToAim = {},
+                                onNavigateToLab = {},
+                                onNavigateToDeviceControl = {}
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 1. Day-2 launch while UMP/SDK still checking: container bar IS visible, 0 AdViews created, 0 fabricated ads
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("dashboard_ad_banner_slot").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("dashboard_ad_banner_slot_standby").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("dashboard_ad_banner_slot_creative").assertDoesNotExist()
+            assertEquals(0, manager.bannerAdViews.size)
+            assertEquals(0, manager.bannerRequestCount)
+
+            // 2. UMP + SDK finish and AdMob returns NO_FILL: container STAYS visible, no fake ad or error text
+            manager.markReady()
+            composeTestRule.waitForIdle()
+            assertEquals(1, manager.bannerRequestCount)
+            composeTestRule.runOnUiThread {
+                manager.fireBannerFailed(AdRequest.ERROR_CODE_NO_FILL, "Day-2 no fill")
+            }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("dashboard_ad_banner_slot").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("dashboard_ad_banner_slot_standby").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("dashboard_ad_banner_slot_creative").assertDoesNotExist()
+            assertEquals(View.GONE, manager.bannerAdViews.single().visibility)
+
+            // 3. Game Mode ON + Gaming Slider ON inside ZeroX Boost while in NO_FILL: container STILL stays visible
+            assertTrue(
+                viewModel.startGamingSessionNoHud(
+                    context = app,
+                    selectedProfile = null,
+                    selectedGameTitle = "Free Fire MAX",
+                    profileType = ProfileType.SMOOTHNESS_FOCUS,
+                    allowWithoutGameLaunch = true
+                )
+            )
+            composeTestRule.runOnUiThread { overlayService.expandSidebarForTesting() }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("dashboard_ad_banner_slot").assertIsDisplayed()
+
+            // 4. Switch to another app/game: container + ads disappear completely (never draw over other app)
+            composeTestRule.runOnUiThread {
+                manager.setAppForeground(inForeground = false, anotherAppInForeground = true)
+                lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+                lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+            }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("dashboard_ad_banner_slot").assertDoesNotExist()
+
+            // 5. Return to ZeroX Boost: container restores immediately AND triggers fresh recovery request
+            composeTestRule.runOnUiThread {
+                manager.setAppForeground(inForeground = true, anotherAppInForeground = false)
+                lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+                lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+            }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("dashboard_ad_banner_slot").assertIsDisplayed()
+            assertEquals(2, manager.bannerRequestCount)
+
+            // Creative arrives -> full creative displays cleanly inside the container
+            composeTestRule.runOnUiThread { manager.fireBannerLoaded() }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("dashboard_ad_banner_slot_creative").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("dashboard_ad_banner_slot_standby").assertDoesNotExist()
+
+            // 6. Navigate across tabs (Home -> Games -> Tools -> Home) with Game Mode & Slider active
+            activeTab.intValue = 1
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("game_space_ad_banner_slot").assertIsDisplayed()
+
+            activeTab.intValue = 2
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("tools_hub_ad_banner_slot").assertIsDisplayed()
+
+            activeTab.intValue = 0
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("dashboard_ad_banner_slot").assertIsDisplayed()
+
+            // 7. Repeated background / foreground cycles never cause permanent container disappearance
+            repeat(4) {
+                composeTestRule.runOnUiThread {
+                    manager.setAppForeground(inForeground = false, anotherAppInForeground = true)
+                    lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+                }
+                composeTestRule.waitForIdle()
+                composeTestRule.onNodeWithTag("dashboard_ad_banner_slot").assertDoesNotExist()
+
+                composeTestRule.runOnUiThread {
+                    manager.setAppForeground(inForeground = true, anotherAppInForeground = false)
+                    lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+                }
+                composeTestRule.waitForIdle()
+                composeTestRule.onNodeWithTag("dashboard_ad_banner_slot").assertIsDisplayed()
+            }
+
+            viewModel.stopAutopilotSession(app)
+            viewModel.stopBenchmarkSession(app)
+        } finally {
+            overlayController.destroy()
+        }
+    }
+
+    @Test
+    fun scenario15_requestLevelDiagnosticsDistinguishAllFivePipelineStatesAtoE() {
+        val manager = FakeDay2AdManager(initialReady = true)
+
+        // State A: No request created
+        assertEquals(
+            AdPipelineDiagnosticState.NO_REQUEST_CREATED,
+            manager.adState.value.evaluatePlacementPipelineState(AdScreenLocation.HOME_DASHBOARD)
+        )
+
+        // State B: Request created, not submitted
+        manager.recordPlacementRequestCreated(AdScreenLocation.HOME_DASHBOARD, AdMobConfig.currentBannerAdUnitId)
+        manager.recordPlacementErrorDetail(
+            location = AdScreenLocation.HOME_DASHBOARD,
+            errorCode = null,
+            errorDomain = "app.adview",
+            errorMessage = "AdView unattached",
+            markNotSubmitted = true
+        )
+        assertEquals(
+            AdPipelineDiagnosticState.REQUEST_CREATED_NOT_SUBMITTED,
+            manager.adState.value.evaluatePlacementPipelineState(AdScreenLocation.HOME_DASHBOARD)
+        )
+
+        // State C: Submitted -> Google NO_FILL
+        manager.recordPlacementRequestSubmitted(AdScreenLocation.HOME_DASHBOARD, AdMobConfig.currentBannerAdUnitId)
+        manager.recordBannerStatus(
+            location = AdScreenLocation.HOME_DASHBOARD,
+            status = AdLoadStatus.NO_FILL,
+            errorMessage = "Code 3 (NO_FILL)",
+            errorCode = AdRequest.ERROR_CODE_NO_FILL
+        )
+        manager.recordPlacementErrorDetail(
+            location = AdScreenLocation.HOME_DASHBOARD,
+            errorCode = AdRequest.ERROR_CODE_NO_FILL,
+            errorDomain = "com.google.android.gms.ads",
+            errorMessage = "No fill"
+        )
+        assertEquals(
+            AdPipelineDiagnosticState.SUBMITTED_NO_FILL,
+            manager.adState.value.evaluatePlacementPipelineState(AdScreenLocation.HOME_DASHBOARD)
+        )
+
+        // State D: onAdLoaded succeeded, but AdView/container not rendered (0px or unattached)
+        manager.recordBannerStatus(AdScreenLocation.HOME_DASHBOARD, AdLoadStatus.LOADED)
+        manager.recordPlacementRenderState(
+            location = AdScreenLocation.HOME_DASHBOARD,
+            adViewAttachedToWindow = false,
+            adViewWidthPx = 0,
+            adViewHeightPx = 0,
+            containerVisible = true,
+            containerHeightPx = 64
+        )
+        assertEquals(
+            AdPipelineDiagnosticState.LOADED_NOT_RENDERED,
+            manager.adState.value.evaluatePlacementPipelineState(AdScreenLocation.HOME_DASHBOARD)
+        )
+
+        // Clean render transitions out of State D -> LOADED_AND_RENDERED
+        manager.recordPlacementRenderState(
+            location = AdScreenLocation.HOME_DASHBOARD,
+            adViewAttachedToWindow = true,
+            adViewWidthPx = 320,
+            adViewHeightPx = 50,
+            containerVisible = true,
+            containerHeightPx = 64
+        )
+        assertEquals(
+            AdPipelineDiagnosticState.LOADED_AND_RENDERED,
+            manager.adState.value.evaluatePlacementPipelineState(AdScreenLocation.HOME_DASHBOARD)
+        )
+
+        // State E: Loaded, then destroyed/hidden
+        manager.recordPlacementLifecycleEvent(
+            location = AdScreenLocation.HOME_DASHBOARD,
+            wasDestroyedAfterLoad = true
+        )
+        assertEquals(
+            AdPipelineDiagnosticState.LOADED_THEN_HIDDEN_OR_DESTROYED,
+            manager.adState.value.evaluatePlacementPipelineState(AdScreenLocation.HOME_DASHBOARD)
+        )
+    }
+
+    @Test
+    fun scenario16_day2PriorConsentWithoutSdkInitDefersAdViewCreationUntilSdkReadyThenRenders() {
+        // Day-2 cached UMP consent (canRequestAds = true) before MobileAds.initialize finishes (isSdkInitialized = false)
+        val manager = FakeDay2AdManager(initialReady = false).apply {
+            updateStateForTesting {
+                it.copy(
+                    canRequestAds = true,
+                    consentStatus = AdConsentStatus.GRANTED,
+                    isSdkInitialized = false,
+                    sdkInitStatus = AdSdkInitStatus.INITIALIZING
+                )
+            }
+        }
+        composeTestRule.setContent {
+            GameBoostTheme {
+                AdMobAdaptiveBannerSlot(
+                    visibilityContext = AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD),
+                    adManager = manager,
+                    testTagName = "day2_deferred_sdk_banner"
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Container visible, zero AdViews created prematurely, zero premature requests
+        composeTestRule.onNodeWithTag("day2_deferred_sdk_banner").assertIsDisplayed()
+        assertEquals(0, manager.bannerAdViews.size)
+        assertEquals(0, manager.bannerRequestCount)
+
+        // SDK finishes initializing -> AdView is created, attached & measured, request is submitted, creative loads & renders
+        manager.markReady(readyAdapters = 1, totalAdapters = 1)
+        composeTestRule.waitForIdle()
+
+        assertEquals(1, manager.bannerAdViews.size)
+        assertEquals(1, manager.bannerRequestCount)
+        assertEquals(View.VISIBLE, manager.visibilitiesAtLoad.single())
+
+        composeTestRule.runOnUiThread { manager.fireBannerLoaded() }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("day2_deferred_sdk_banner_creative").assertIsDisplayed()
+        assertEquals(
+            AdPipelineDiagnosticState.LOADED_AND_RENDERED,
+            manager.adState.value.evaluatePlacementPipelineState(AdScreenLocation.HOME_DASHBOARD)
+        )
+    }
+
+    @Test
+    fun scenario17_consecutiveTimeoutsRecreateAdViewAndOwnerTokenProtectsActivityRecreationForeground() {
+        // Part A: Activity recreation owner token protection
+        val ownerA = Any()
+        val ownerB = Any()
+        MainActivity.claimForegroundOwner(ownerA)
+        assertTrue(MainActivity.isCurrentForegroundOwner(ownerA))
+        MainActivity.claimForegroundOwner(ownerB)
+        assertFalse(MainActivity.isCurrentForegroundOwner(ownerA))
+        assertTrue(MainActivity.isCurrentForegroundOwner(ownerB))
+        assertFalse(MainActivity.releaseForegroundOwnerIfMatch(ownerA))
+        assertTrue(MainActivity.isCurrentForegroundOwner(ownerB))
+        assertTrue(MainActivity.releaseForegroundOwnerIfMatch(ownerB))
+
+        // Part B: Consecutive Code -2 timeouts recreate wedged AdView and recover cleanly
+        val manager = FakeDay2AdManager(initialReady = true)
+        composeTestRule.setContent {
+            GameBoostTheme {
+                AdMobAdaptiveBannerSlot(
+                    visibilityContext = AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD),
+                    adManager = manager,
+                    testTagName = "timeout_recreate_banner"
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(1, manager.bannerAdViews.size)
+        val firstView = manager.bannerAdViews.first()
+
+        // Timeout #1 -> triggers 30s retry on same AdView
+        composeTestRule.mainClock.advanceTimeBy(26_000L)
+        composeTestRule.waitForIdle()
+        composeTestRule.mainClock.advanceTimeBy(31_000L)
+        composeTestRule.waitForIdle()
+        assertEquals(2, manager.bannerRequestCount)
+        assertEquals(1, manager.bannerAdViews.size)
+
+        // Timeout #2 -> consecutiveTimeoutsOnAdView reaches 2 -> destroys & recreates AdView + reloads
+        composeTestRule.mainClock.advanceTimeBy(26_000L)
+        composeTestRule.waitForIdle()
+        assertEquals(2, manager.bannerAdViews.size)
+        assertTrue(manager.bannerAdViews[1] !== firstView)
+        assertTrue(manager.bannerRequestCount >= 3)
+
+        composeTestRule.runOnUiThread { manager.fireBannerLoaded() }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("timeout_recreate_banner_creative").assertIsDisplayed()
+        assertEquals(
+            AdPipelineDiagnosticState.LOADED_AND_RENDERED,
+            manager.adState.value.evaluatePlacementPipelineState(AdScreenLocation.HOME_DASHBOARD)
+        )
+    }
+
+    @Test
+    fun scenario18_settingsScreenDisplaysSessionIdAndRequestLevelPipelineStates() {
+        val manager = FakeDay2AdManager(initialReady = true).apply {
+            recordBannerStatus(AdScreenLocation.HOME_DASHBOARD, AdLoadStatus.LOADING)
+            recordBannerStatus(AdScreenLocation.HOME_DASHBOARD, AdLoadStatus.LOADED)
+            recordPlacementRenderState(
+                location = AdScreenLocation.HOME_DASHBOARD,
+                adViewAttachedToWindow = true,
+                adViewWidthPx = 320,
+                adViewHeightPx = 50,
+                containerVisible = true,
+                containerHeightPx = 64
+            )
+            recordBannerStatus(AdScreenLocation.REPORTS_BANNER, AdLoadStatus.LOADING)
+            recordBannerStatus(AdScreenLocation.REPORTS_BANNER, AdLoadStatus.NO_FILL, "No fill", AdRequest.ERROR_CODE_NO_FILL)
+        }
+        val sessionId = manager.adState.value.appSessionId
+
+        composeTestRule.setContent {
+            GameBoostTheme {
+                SettingsScreen(adManager = manager)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNode(hasScrollAction())
+            .performScrollToNode(hasTestTag("settings_ad_status_summary"))
+        composeTestRule.onNodeWithText("Session: $sessionId", substring = true)
+            .performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("State OK: Loaded & rendered", substring = true)
+            .performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("State C: Submitted -> Google NO_FILL", substring = true)
             .performScrollTo().assertIsDisplayed()
     }
 }

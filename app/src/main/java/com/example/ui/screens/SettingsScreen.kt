@@ -60,6 +60,26 @@ private fun formatAdLoadWallTime(wallTimeMs: Long?): String {
     }
 }
 
+private fun formatPipelineTelemetryLine(
+    adState: com.example.ads.AdManagerState,
+    location: AdScreenLocation
+): String {
+    val diag = adState.diagnosticsFor(location)
+    val pipelineState = adState.evaluatePlacementPipelineState(location)
+    val codePart = diag.lastErrorCode?.let { code ->
+        val domainPart = diag.lastErrorDomain?.takeIf { it.isNotBlank() }?.let { " $it" }.orEmpty()
+        " · Err $code$domainPart"
+    }.orEmpty()
+    val retryPart = if (diag.retryAttempt > 0) {
+        val retryTime = diag.nextRetryWallTimeMs?.let { " @ ${formatAdLoadWallTime(it)}" }.orEmpty()
+        " · Retry #${diag.retryAttempt}$retryTime"
+    } else ""
+    val viewSize = if (diag.adViewWidthPx > 0 || diag.adViewHeightPx > 0) {
+        "${diag.adViewWidthPx}x${diag.adViewHeightPx}px"
+    } else "0px"
+    return "  └ State ${pipelineState.code}: ${pipelineState.label} · Req ${if (diag.adRequestCreated) "Y" else "N"}/${if (diag.adRequestSubmitted) "Y" else "N"} (${diag.lastRequestResult}) · Att ${if (diag.adViewAttachedToWindow) "Y" else "N"} $viewSize · Box ${if (diag.containerVisible) "Vis" else "Hid"} ${diag.containerHeightPx}px$codePart$retryPart"
+}
+
 @Composable
 fun SettingsScreen(
     overlayConfig: OverlayConfig = OverlayConfig(),
@@ -747,7 +767,7 @@ fun SettingsScreen(
                                 color = TextSecondary
                             )
                             Text(
-                                text = "Last Successful Load: ${formatAdLoadWallTime(lastGlobalLoadMs)}",
+                                text = "Session: ${adState.appSessionId} · Last Successful Load: ${formatAdLoadWallTime(lastGlobalLoadMs)}",
                                 style = TelemetryMonoStyle.copy(fontSize = 9.sp),
                                 color = if (lastGlobalLoadMs != null) NeonGreen else TextMuted
                             )
@@ -763,6 +783,12 @@ fun SettingsScreen(
                                 lineHeight = 12.sp
                             )
                             Text(
+                                text = formatPipelineTelemetryLine(adState, AdScreenLocation.HOME_DASHBOARD),
+                                style = TelemetryMonoStyle.copy(fontSize = 8.sp),
+                                color = TextMuted,
+                                lineHeight = 11.sp
+                            )
+                            Text(
                                 text = "Reports: ${reportsDiag.status.name} (Req ${reportsDiag.requestsCount} · Ok ${reportsDiag.loadedCount} · NoFill ${reportsDiag.noFillCount} · Err ${reportsDiag.failedCount})",
                                 style = TelemetryMonoStyle.copy(fontSize = 9.5.sp),
                                 color = MetallicSilver
@@ -774,6 +800,12 @@ fun SettingsScreen(
                                 lineHeight = 12.sp
                             )
                             Text(
+                                text = formatPipelineTelemetryLine(adState, AdScreenLocation.REPORTS_BANNER),
+                                style = TelemetryMonoStyle.copy(fontSize = 8.sp),
+                                color = TextMuted,
+                                lineHeight = 11.sp
+                            )
+                            Text(
                                 text = "Native: ${nativeDiag.status.name} (Req ${nativeDiag.requestsCount} · Ok ${nativeDiag.loadedCount} · NoFill ${nativeDiag.noFillCount} · Err ${nativeDiag.failedCount})",
                                 style = TelemetryMonoStyle.copy(fontSize = 9.5.sp),
                                 color = MetallicSilver
@@ -783,6 +815,12 @@ fun SettingsScreen(
                                 style = TelemetryMonoStyle.copy(fontSize = 8.5.sp),
                                 color = TextMuted,
                                 lineHeight = 12.sp
+                            )
+                            Text(
+                                text = formatPipelineTelemetryLine(adState, AdScreenLocation.REPORTS_NATIVE_SPONSORED),
+                                style = TelemetryMonoStyle.copy(fontSize = 8.sp),
+                                color = TextMuted,
+                                lineHeight = 11.sp
                             )
                             if (activeOtherSummary.isNotEmpty()) {
                                 Text(
