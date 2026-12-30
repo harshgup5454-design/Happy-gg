@@ -1217,4 +1217,303 @@ class SecondDayAdAvailabilityRegressionTest {
         composeTestRule.onNodeWithText("State C: Submitted -> Google NO_FILL", substring = true)
             .performScrollTo().assertIsDisplayed()
     }
+
+    private fun setNetworkInternetUnvalidated(context: Context) {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        @Suppress("DEPRECATION")
+        val netInfo = ShadowNetworkInfo.newInstance(
+            NetworkInfo.DetailedState.CONNECTED,
+            ConnectivityManager.TYPE_WIFI,
+            0,
+            true,
+            NetworkInfo.State.CONNECTED
+        )
+        Shadows.shadowOf(cm).setActiveNetworkInfo(netInfo)
+        val caps = ShadowNetworkCapabilities.newInstance()
+        Shadows.shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        Shadows.shadowOf(cm).setNetworkCapabilities(cm.activeNetwork, caps)
+    }
+
+    @Test
+    fun scenario19_sevenStepInternetDisconnectOfflineReopenAndReconnectRestoresBannerAndNative() {
+        val viewModel = GameBoostViewModel(app)
+        val manager = FakeDay2AdManager(initialReady = true)
+        val lifecycleOwner = FakeLifecycleOwner(Lifecycle.State.RESUMED)
+        val overlayController = startStandbyOverlay()
+        val overlayService = overlayController.get()
+
+        try {
+            composeTestRule.setContent {
+                val autopilot by viewModel.autopilotState.collectAsState()
+                val isBenchmarking by viewModel.isBenchmarking.collectAsState()
+                val isServiceRunning by GamingOverlayService.isServiceRunning.collectAsState()
+                val isSidebarExpanded by GamingOverlayService.isSidebarExpanded.collectAsState()
+                val isSessionOwned by GamingOverlayService.isSessionOwnedOverlay.collectAsState()
+                val isOverlaySuppressed = MainActivity.isSystemOverlaySuppressingAds(
+                    isServiceRunning = isServiceRunning,
+                    isSidebarExpanded = isSidebarExpanded,
+                    isSessionOwnedOverlay = isSessionOwned,
+                    isAppInForeground = manager.adState.value.isAppInForeground
+                )
+                GameBoostTheme {
+                    CompositionLocalProvider(
+                        LocalLifecycleOwner provides lifecycleOwner,
+                        LocalAdOverlaySuppressed provides isOverlaySuppressed
+                    ) {
+                        Column {
+                            androidx.compose.foundation.layout.Box(
+                                modifier = androidx.compose.ui.Modifier.weight(1f)
+                            ) {
+                                DashboardScreen(
+                                    stats = DeviceStats(),
+                                    networkStats = NetworkStats(),
+                                    bottleneckAnalysis = null,
+                                    isBenchmarking = isBenchmarking,
+                                    autopilotState = autopilot,
+                                    adManager = manager,
+                                    onRunScanClick = {},
+                                    onOpenChecklistClick = {}
+                                )
+                            }
+                            AdMobNativeSponsoredCard(
+                                visibilityContext = AdVisibilityContext(
+                                    location = AdScreenLocation.REPORTS_NATIVE_SPONSORED,
+                                    isGamingSessionActive = isBenchmarking || autopilot.isSessionActive,
+                                    isAutopilotSessionActive = autopilot.isSessionActive,
+                                    isBenchmarking = isBenchmarking,
+                                    isOverlayOpen = isSidebarExpanded
+                                ),
+                                adManager = manager,
+                                testTagName = "seven_step_native_card"
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Step 1: Open ZeroX Boost with internet ON and allow Banner & Native ads to load
+            composeTestRule.waitForIdle()
+            assertEquals(1, manager.bannerRequestCount)
+            assertEquals(1, manager.nativeRequestCount)
+            composeTestRule.runOnUiThread {
+                manager.fireBannerLoaded()
+                manager.fireNativeLoaded(FakeNativeAd("Step 1 Sponsored"))
+            }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("dashboard_ad_banner_slot_creative").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("seven_step_native_card").assertIsDisplayed()
+
+            // Step 2: Configure gaming settings (Smooth mode + Game Mode + expanded Gaming Slider)
+            viewModel.setAutopilotProfile(ProfileType.SMOOTHNESS_FOCUS)
+            assertTrue(
+                viewModel.startGamingSessionNoHud(
+                    context = app,
+                    selectedProfile = null,
+                    selectedGameTitle = "Free Fire MAX",
+                    profileType = ProfileType.SMOOTHNESS_FOCUS,
+                    allowWithoutGameLaunch = true
+                )
+            )
+            composeTestRule.runOnUiThread { overlayService.expandSidebarForTesting() }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("dashboard_ad_banner_slot_creative").assertIsDisplayed()
+
+            // Step 3: Play a game -> leave ZeroX Boost to external game; 0 ads over game
+            composeTestRule.runOnUiThread {
+                GamingOverlayService.setAppForeground(false)
+                manager.setAppForeground(inForeground = false, anotherAppInForeground = true)
+                lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+                lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+            }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("dashboard_ad_banner_slot").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("seven_step_native_card").assertDoesNotExist()
+
+            // Step 4: Turn internet OFF while user is in game (and clear cached Native/Banner state as if failed/stalled)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(10_000L))
+            setNetworkConnected(app, false)
+            manager.refreshNetworkStatus(app)
+            assertFalse(manager.adState.value.isNetworkAvailable)
+
+            // Step 5: Reopen ZeroX Boost while internet is OFF
+            composeTestRule.runOnUiThread {
+                GamingOverlayService.setAppForeground(true)
+                manager.setAppForeground(inForeground = true, anotherAppInForeground = false)
+                lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+                lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+            }
+            composeTestRule.waitForIdle()
+
+            // Banner container MUST stay visible with offline standby label; 0 ads requested while offline; UMP consent preserved
+            composeTestRule.onNodeWithTag("dashboard_ad_banner_slot").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("dashboard_ad_banner_slot_standby").assertIsDisplayed()
+            composeTestRule.onNodeWithText("Sponsored slot • Offline").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("dashboard_ad_banner_slot_creative").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("seven_step_native_card").assertDoesNotExist()
+            assertEquals(1, manager.bannerRequestCount)
+            assertEquals(1, manager.nativeRequestCount)
+            assertTrue(manager.adState.value.canRequestAds)
+            assertEquals(AdConsentStatus.GRANTED, manager.adState.value.consentStatus)
+
+            // User leaves ZeroX Boost again (or opens Settings) before turning internet back ON
+            composeTestRule.runOnUiThread {
+                manager.setAppForeground(inForeground = false, anotherAppInForeground = true)
+                lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+                lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+            }
+            composeTestRule.waitForIdle()
+
+            // Step 6: Turn internet ON again while backgrounded (first unvalidated, then validated)
+            setNetworkInternetUnvalidated(app)
+            manager.refreshNetworkStatus(app)
+            assertTrue(manager.adState.value.isNetworkAvailable)
+            assertFalse(manager.adState.value.isNetworkValidated)
+
+            // Backgrounded app must not load ads while external app/settings are in foreground
+            composeTestRule.waitForIdle()
+            assertEquals(1, manager.bannerRequestCount)
+
+            // Phase 6b: Android connectivity validates (NET_CAPABILITY_VALIDATED=true)
+            setNetworkConnected(app, true)
+            manager.refreshNetworkStatus(app)
+            assertTrue(manager.adState.value.isNetworkValidated)
+
+            // Step 7: Reopen ZeroX Boost with Game Mode & Gaming Slider STILL ON -> Banner refreshes & displays cleanly
+            composeTestRule.runOnUiThread {
+                manager.setAppForeground(inForeground = true, anotherAppInForeground = false)
+                lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+                lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+            }
+            composeTestRule.waitForIdle()
+
+            // Banner sends exactly ONE fresh recovery request (not 0 and not duplicated) with View.VISIBLE
+            assertEquals(2, manager.bannerRequestCount)
+            assertEquals(View.VISIBLE, manager.visibilitiesAtLoad[1])
+
+            // Simulate Phase 6a having left an unvalidated NETWORK_ERROR on an early attempt before validation completed:
+            // If an immediate load failed with NETWORK_ERROR before NET_CAPABILITY_VALIDATED, validation recovery triggers cleanly
+            composeTestRule.runOnUiThread {
+                manager.fireBannerLoaded()
+            }
+            composeTestRule.waitForIdle()
+
+            composeTestRule.onNodeWithTag("dashboard_ad_banner_slot").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("dashboard_ad_banner_slot_creative").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("seven_step_native_card").assertIsDisplayed()
+            assertNull(manager.adState.value.diagnosticsFor(AdScreenLocation.HOME_DASHBOARD).suppressionReason)
+            assertEquals(
+                AdPipelineDiagnosticState.LOADED_AND_RENDERED,
+                manager.adState.value.evaluatePlacementPipelineState(AdScreenLocation.HOME_DASHBOARD)
+            )
+
+            viewModel.stopAutopilotSession(app)
+            viewModel.stopBenchmarkSession(app)
+        } finally {
+            overlayController.destroy()
+        }
+    }
+
+    @Test
+    fun scenario20_unvalidatedReconnectNetworkErrorAndInterruptedNativeAndZeroAdapterRecoverCleanly() {
+        val manager = FakeDay2AdManager(initialReady = true)
+        val lifecycleOwner = FakeLifecycleOwner(Lifecycle.State.RESUMED)
+
+        // Part A: Startup & ConsentManager checks during Step 5 (offline) -> Step 6 (unvalidated -> validated) -> Step 7
+        assertEquals(
+            MainActivity.Companion.StartupAdAction.NONE,
+            MainActivity.resolveStartupAdAction(
+                eligibleForAds = true,
+                isNetworkAvailable = false,
+                canRequestAds = false,
+                isSdkInitialized = false
+            )
+        )
+        ConsentManager.onNetworkRecovered()
+        assertEquals(0L, ConsentManager.remainingZeroAdapterRequeryCooldownMs())
+
+        composeTestRule.setContent {
+            GameBoostTheme {
+                CompositionLocalProvider(LocalLifecycleOwner provides lifecycleOwner) {
+                    Column {
+                        AdMobAdaptiveBannerSlot(
+                            visibilityContext = AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD),
+                            adManager = manager,
+                            testTagName = "two_phase_banner"
+                        )
+                        AdMobNativeSponsoredCard(
+                            visibilityContext = AdVisibilityContext(AdScreenLocation.REPORTS_NATIVE_SPONSORED),
+                            adManager = manager,
+                            testTagName = "two_phase_native"
+                        )
+                    }
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(1, manager.bannerRequestCount)
+        assertEquals(1, manager.nativeRequestCount)
+
+        // Step 3 -> Step 4: Game backgrounded while both requests are still IN-FLIGHT, then internet turns OFF
+        composeTestRule.runOnUiThread {
+            manager.setAppForeground(inForeground = false, anotherAppInForeground = true)
+            lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+            lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+        }
+        composeTestRule.waitForIdle()
+
+        setNetworkConnected(app, false)
+        manager.refreshNetworkStatus(app)
+
+        // Step 5: Reopen ZeroX Boost briefly (< 10s, well under 25s timeout & 60s pause threshold) while still OFFLINE
+        ShadowSystemClock.advanceBy(Duration.ofMillis(4_000L))
+        composeTestRule.runOnUiThread {
+            manager.setAppForeground(inForeground = true, anotherAppInForeground = false)
+            lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+            lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("two_phase_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("two_phase_banner_standby").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("two_phase_native").assertDoesNotExist()
+        assertEquals(1, manager.bannerRequestCount)
+        assertEquals(1, manager.nativeRequestCount)
+
+        // Step 6a: Internet reconnects initially WITHOUT NET_CAPABILITY_VALIDATED
+        setNetworkInternetUnvalidated(app)
+        manager.refreshNetworkStatus(app)
+        composeTestRule.waitForIdle()
+        assertEquals(2, manager.bannerRequestCount)
+        assertEquals(2, manager.nativeRequestCount)
+
+        // Unvalidated socket causes immediate NETWORK_ERROR (Code 2) -> enters 30s backoff
+        composeTestRule.runOnUiThread {
+            manager.fireBannerFailed(AdRequest.ERROR_CODE_NETWORK_ERROR, "DNS unvalidated")
+            manager.fireNativeFailed(AdRequest.ERROR_CODE_NETWORK_ERROR, "DNS unvalidated")
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(AdLoadStatus.FAILED, manager.adState.value.homeBannerStatus)
+        assertEquals(AdLoadStatus.FAILED, manager.adState.value.nativeSponsoredStatus)
+
+        // Step 6b/7: NET_CAPABILITY_VALIDATED arrives 2 seconds later (< 30s retry delay!) ->
+        // both Banner and Native recover immediately without waiting 30s and without duplicate requests
+        ShadowSystemClock.advanceBy(Duration.ofMillis(2_000L))
+        setNetworkConnected(app, true)
+        manager.refreshNetworkStatus(app)
+        composeTestRule.waitForIdle()
+
+        assertEquals(3, manager.bannerRequestCount)
+        assertEquals(3, manager.nativeRequestCount)
+        assertEquals(View.VISIBLE, manager.visibilitiesAtLoad[2])
+
+        composeTestRule.runOnUiThread {
+            manager.fireBannerLoaded()
+            manager.fireNativeLoaded(FakeNativeAd("Validated Recovery Ad"))
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("two_phase_banner_creative").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("two_phase_native").assertIsDisplayed()
+        assertEquals(AdLoadStatus.LOADED, manager.adState.value.homeBannerStatus)
+        assertEquals(AdLoadStatus.LOADED, manager.adState.value.nativeSponsoredStatus)
+    }
 }

@@ -265,6 +265,15 @@ open class InterstitialAdController(
         _state.update { it.copy(isAppInForeground = true) }
     }
 
+    fun onNetworkRecovered() {
+        val lastCode = _state.value.lastErrorCode
+        if (lastCode == AdRequest.ERROR_CODE_NETWORK_ERROR || lastCode == -2) {
+            synchronized(lock) {
+                lastLoadFailureElapsedMs = Long.MIN_VALUE
+            }
+        }
+    }
+
     fun onAppBackgrounded() {
         synchronized(lock) {
             isAppForegrounded = false

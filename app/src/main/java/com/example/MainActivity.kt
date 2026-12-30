@@ -541,6 +541,8 @@ class MainActivity : ComponentActivity() {
                     adManagerState.canRequestAds,
                     adManagerState.isSdkInitialized,
                     adManagerState.isNetworkAvailable,
+                    adManagerState.isNetworkValidated,
+                    adManagerState.recoveryEpoch,
                     adManagerState.consentStatus,
                     adManagerState.sdkInitStatus,
                     adManagerState.consentRetryAttempt,
@@ -572,8 +574,9 @@ class MainActivity : ComponentActivity() {
                                 AdConsentStatus.NOT_GRANTED -> Unit
                                 AdConsentStatus.PENDING,
                                 AdConsentStatus.GRANTED -> {
-                                    GoogleAdMobManager.refreshNetworkStatus(applicationContext)
-                                    GoogleAdMobManager.startConsentAndSdkFlow(this@MainActivity)
+                                    if (GoogleAdMobManager.refreshNetworkStatus(applicationContext)) {
+                                        GoogleAdMobManager.startConsentAndSdkFlow(this@MainActivity)
+                                    }
                                 }
                             }
                         }
@@ -592,8 +595,9 @@ class MainActivity : ComponentActivity() {
                                 AdSdkInitStatus.INITIALIZING -> Unit
                                 AdSdkInitStatus.PENDING,
                                 AdSdkInitStatus.INITIALIZED -> {
-                                    GoogleAdMobManager.refreshNetworkStatus(applicationContext)
-                                    GoogleAdMobManager.initializeMobileAdsIfPermitted(applicationContext)
+                                    if (GoogleAdMobManager.refreshNetworkStatus(applicationContext)) {
+                                        GoogleAdMobManager.initializeMobileAdsIfPermitted(applicationContext)
+                                    }
                                 }
                             }
                         }
@@ -606,7 +610,9 @@ class MainActivity : ComponentActivity() {
                                 adManagerState.readyAdaptersCount == 0
                             ) {
                                 if (!ConsentManager.shouldRequeryZeroReadyAdapters()) {
-                                    delay(31_000L)
+                                    val waitMs = ConsentManager.remainingZeroAdapterRequeryCooldownMs()
+                                        .coerceAtLeast(1_000L)
+                                    delay(waitMs)
                                 }
                                 if (ConsentManager.shouldRequeryZeroReadyAdapters() &&
                                     GoogleAdMobManager.refreshNetworkStatus(applicationContext)
@@ -626,6 +632,8 @@ class MainActivity : ComponentActivity() {
                     adManagerState.canRequestAds,
                     adManagerState.isSdkInitialized,
                     adManagerState.isNetworkAvailable,
+                    adManagerState.isNetworkValidated,
+                    adManagerState.recoveryEpoch,
                     entitlement.isPremium
                 ) {
                     if (entitlement.isPremium) {

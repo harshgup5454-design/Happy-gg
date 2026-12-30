@@ -141,6 +141,30 @@ object ConsentManager {
         return lastQuery == 0L || (nowMs - lastQuery) >= ZERO_ADAPTER_REQUERY_COOLDOWN_MS
     }
 
+    internal fun remainingZeroAdapterRequeryCooldownMs(nowMs: Long = SystemClock.elapsedRealtime()): Long {
+        if (!isMobileAdsInitCompleted.get() || !hasZeroReadyAdapters || isMobileAdsInitStarted.get()) {
+            return 0L
+        }
+        val lastQuery = lastZeroAdapterQueryElapsedMs
+        if (lastQuery == 0L) return 0L
+        val target = lastQuery + ZERO_ADAPTER_REQUERY_COOLDOWN_MS
+        return if (target > nowMs) target - nowMs else 0L
+    }
+
+    /**
+     * Clears transient offline/unvalidated-network retry backoffs and zero-adapter requery cooldown
+     * upon connectivity restoration without ever calling consentInformation.reset().
+     */
+    internal fun onNetworkRecovered() {
+        nextInitRetryAllowedElapsedMs = 0L
+        consecutiveInitFailures = 0
+        nextConsentRetryAllowedElapsedMs = 0L
+        consecutiveConsentFailures = 0
+        if (hasZeroReadyAdapters) {
+            lastZeroAdapterQueryElapsedMs = 0L
+        }
+    }
+
     internal fun shouldRefreshStaleConsent(nowMs: Long = SystemClock.elapsedRealtime()): Boolean {
         if (isConsentFlowInFlight.get()) return false
         val lastCheck = lastConsentCheckCompletedElapsedMs

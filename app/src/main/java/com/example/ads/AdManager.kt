@@ -752,8 +752,14 @@ open class DefaultAdManager(
         val (online, validated) = readNetworkStatus(context)
         val prev = _adState.value
         val reconnected = !prev.isNetworkAvailable && online
+        val becameValidated = online && !prev.isNetworkValidated && validated
+        val networkRecovered = reconnected || becameValidated
         if (prev.isNetworkAvailable != online || prev.isNetworkValidated != validated) {
             Log.w("ZeroXAds", "Network status changed: online=$online, validated=$validated")
+        }
+        if (networkRecovered) {
+            ConsentManager.onNetworkRecovered()
+            InterstitialAdManager.onNetworkRecovered()
         }
         _adState.update { current ->
             val readyMsg = if (AdMobConfig.IS_TEST_MODE) {
@@ -761,14 +767,14 @@ open class DefaultAdManager(
             } else {
                 "AdMob Production Ready (pub-9880038173911569)"
             }
-            val nextRecoveryEpoch = if (reconnected) current.recoveryEpoch + 1 else current.recoveryEpoch
+            val nextRecoveryEpoch = if (networkRecovered) current.recoveryEpoch + 1 else current.recoveryEpoch
             current.copy(
                 isNetworkAvailable = online,
                 isNetworkValidated = validated,
                 isTestMode = AdMobConfig.IS_TEST_MODE,
                 recoveryEpoch = nextRecoveryEpoch,
-                consentRetryAttempt = if (reconnected) 0 else current.consentRetryAttempt,
-                sdkInitRetryAttempt = if (reconnected) 0 else current.sdkInitRetryAttempt,
+                consentRetryAttempt = if (networkRecovered) 0 else current.consentRetryAttempt,
+                sdkInitRetryAttempt = if (networkRecovered) 0 else current.sdkInitRetryAttempt,
                 sdkStatusMessage = if (!online) {
                     "Offline mode — ads hidden without impact to tools"
                 } else if (current.isSdkInitialized) {
@@ -779,7 +785,7 @@ open class DefaultAdManager(
             )
         }
         val shouldWarmZeroAdapters = prev.isSdkInitialized && prev.totalAdaptersCount > 0 && prev.readyAdaptersCount == 0
-        if (reconnected && prev.canRequestAds && (!prev.isSdkInitialized || shouldWarmZeroAdapters) && prev.isAppInForeground) {
+        if (networkRecovered && prev.canRequestAds && (!prev.isSdkInitialized || shouldWarmZeroAdapters) && prev.isAppInForeground) {
             initializeMobileAdsIfPermitted(context.applicationContext, forceRetry = true)
         }
         return online
@@ -1318,14 +1324,15 @@ internal object AdRetryPolicy {
         hasLiveLoadedAd: Boolean,
         hasBackgroundRefreshFailure: Boolean = false,
         isStaleInFlight: Boolean = false,
-        forceRefreshAfterLongPause: Boolean = false
+        forceRefreshAfterLongPause: Boolean = false,
+        forceResetInFlight: Boolean = false
     ): Boolean {
         if (hasLiveLoadedAd) {
-            if (isStaleInFlight) return true
+            if (isStaleInFlight || forceResetInFlight) return true
             if (forceRefreshAfterLongPause) return true
             return hasBackgroundRefreshFailure && isRetryableErrorCode(errorCode)
         }
-        if (status == AdLoadStatus.LOADING) return isStaleInFlight
+        if (status == AdLoadStatus.LOADING) return isStaleInFlight || forceResetInFlight
         if (status != AdLoadStatus.NO_FILL && status != AdLoadStatus.FAILED) return false
         return isRetryableErrorCode(errorCode)
     }
