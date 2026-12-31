@@ -561,10 +561,14 @@ class MainActivity : ComponentActivity() {
                         StartupAdAction.START_CONSENT_AND_SDK -> {
                             when (adManagerState.consentStatus) {
                                 AdConsentStatus.ERROR -> {
-                                    if (adManagerState.consentRetryAttempt <= 4) {
-                                        val waitMs = ConsentManager.remainingConsentRetryBackoffMs()
-                                            .coerceAtLeast(15_000L)
-                                        delay(waitMs)
+                                    if (adManagerState.consentRetryAttempt <= 15) {
+                                        val waitMs = if (adManagerState.consentRetryAttempt > 0) {
+                                            ConsentManager.remainingConsentRetryBackoffMs()
+                                                .coerceAtLeast(15_000L)
+                                        } else {
+                                            ConsentManager.remainingConsentRetryBackoffMs()
+                                        }
+                                        if (waitMs > 0L) delay(waitMs)
                                         if (GoogleAdMobManager.refreshNetworkStatus(applicationContext)) {
                                             GoogleAdMobManager.startConsentAndSdkFlow(this@MainActivity)
                                         }
@@ -583,10 +587,14 @@ class MainActivity : ComponentActivity() {
                         StartupAdAction.RETRY_SDK_INIT -> {
                             when (adManagerState.sdkInitStatus) {
                                 AdSdkInitStatus.FAILED -> {
-                                    if (adManagerState.sdkInitRetryAttempt <= 4) {
-                                        val waitMs = ConsentManager.remainingInitRetryBackoffMs()
-                                            .coerceAtLeast(15_000L)
-                                        delay(waitMs)
+                                    if (adManagerState.sdkInitRetryAttempt <= 15) {
+                                        val waitMs = if (adManagerState.sdkInitRetryAttempt > 0) {
+                                            ConsentManager.remainingInitRetryBackoffMs()
+                                                .coerceAtLeast(15_000L)
+                                        } else {
+                                            ConsentManager.remainingInitRetryBackoffMs()
+                                        }
+                                        if (waitMs > 0L) delay(waitMs)
                                         if (GoogleAdMobManager.refreshNetworkStatus(applicationContext)) {
                                             GoogleAdMobManager.initializeMobileAdsIfPermitted(applicationContext)
                                         }

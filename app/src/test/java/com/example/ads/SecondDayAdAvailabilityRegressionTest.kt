@@ -1516,4 +1516,280 @@ class SecondDayAdAvailabilityRegressionTest {
         assertEquals(AdLoadStatus.LOADED, manager.adState.value.homeBannerStatus)
         assertEquals(AdLoadStatus.LOADED, manager.adState.value.nativeSponsoredStatus)
     }
+
+    @Test
+    fun scenario21_firstRequestsFailTemporarilyThenRecoverViaBoundedBackoffAndStopRetryingOnceLoaded() {
+        val manager = FakeDay2AdManager(initialReady = true)
+        composeTestRule.setContent {
+            GameBoostTheme {
+                Column {
+                    AdMobAdaptiveBannerSlot(
+                        visibilityContext = AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD),
+                        adManager = manager,
+                        testTagName = "auto_recover_banner"
+                    )
+                    AdMobNativeSponsoredCard(
+                        visibilityContext = AdVisibilityContext(AdScreenLocation.REPORTS_NATIVE_SPONSORED),
+                        adManager = manager,
+                        testTagName = "auto_recover_native"
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(1, manager.bannerRequestCount)
+        assertEquals(1, manager.nativeRequestCount)
+
+        // First requests fail with temporary network/internal error -> container stays visible, Native hidden, 30s backoff scheduled
+        composeTestRule.runOnUiThread {
+            manager.fireBannerFailed(AdRequest.ERROR_CODE_NETWORK_ERROR, "Temporary network blip")
+            manager.fireNativeFailed(AdRequest.ERROR_CODE_INTERNAL_ERROR, "Temporary SDK error")
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("auto_recover_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("auto_recover_banner_standby").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("auto_recover_banner_creative").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("auto_recover_native").assertDoesNotExist()
+
+        // Must NOT fire rapid retries before 30s backoff elapses
+        composeTestRule.mainClock.advanceTimeBy(20_000L)
+        composeTestRule.waitForIdle()
+        assertEquals(1, manager.bannerRequestCount)
+        assertEquals(1, manager.nativeRequestCount)
+
+        // After 30s backoff completes -> request #2 fires for both
+        composeTestRule.mainClock.advanceTimeBy(11_000L)
+        composeTestRule.waitForIdle()
+        assertEquals(2, manager.bannerRequestCount)
+        assertEquals(2, manager.nativeRequestCount)
+
+        // Native succeeds on #2; Banner fails again -> Banner enters 60s exponential backoff
+        composeTestRule.runOnUiThread {
+            manager.fireNativeLoaded(FakeNativeAd("Recovered On Second Request"))
+            manager.fireBannerFailed(AdRequest.ERROR_CODE_NO_FILL, "Transient NO_FILL on #2")
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("auto_recover_native").assertIsDisplayed()
+        assertEquals(AdLoadStatus.LOADED, manager.adState.value.nativeSponsoredStatus)
+
+        // Confirm Banner obeys 60s backoff (no retry at 40s) while Native does NOT send extra retries
+        composeTestRule.mainClock.advanceTimeBy(40_000L)
+        composeTestRule.waitForIdle()
+        assertEquals(2, manager.bannerRequestCount)
+        assertEquals(2, manager.nativeRequestCount)
+
+        // After 60s completes -> Banner request #3 fires and succeeds
+        composeTestRule.mainClock.advanceTimeBy(21_000L)
+        composeTestRule.waitForIdle()
+        assertEquals(3, manager.bannerRequestCount)
+        assertEquals(2, manager.nativeRequestCount)
+
+        composeTestRule.runOnUiThread { manager.fireBannerLoaded() }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("auto_recover_banner_creative").assertIsDisplayed()
+        assertEquals(AdLoadStatus.LOADED, manager.adState.value.homeBannerStatus)
+        assertNull(manager.adState.value.diagnosticsFor(AdScreenLocation.HOME_DASHBOARD).nextRetryWallTimeMs)
+        assertNull(manager.adState.value.diagnosticsFor(AdScreenLocation.REPORTS_NATIVE_SPONSORED).nextRetryWallTimeMs)
+
+        // Advance clock by 10 minutes: once both loaded, zero unnecessary retries are fired
+        composeTestRule.mainClock.advanceTimeBy(600_000L)
+        composeTestRule.waitForIdle()
+        assertEquals(3, manager.bannerRequestCount)
+        assertEquals(2, manager.nativeRequestCount)
+    }
+
+    @Test
+    fun scenario22_bannerAndNativeRecoverIndependentlyAndPreventDuplicateConcurrentRequests() {
+        val manager = FakeDay2AdManager(initialReady = true).apply {
+            markReady(readyAdapters = 0, totalAdapters = 1)
+        }
+        val lifecycleOwner = FakeLifecycleOwner(Lifecycle.State.RESUMED)
+
+        composeTestRule.setContent {
+            GameBoostTheme {
+                CompositionLocalProvider(LocalLifecycleOwner provides lifecycleOwner) {
+                    Column {
+                        AdMobAdaptiveBannerSlot(
+                            visibilityContext = AdVisibilityContext(AdScreenLocation.HOME_DASHBOARD),
+                            adManager = manager,
+                            testTagName = "indep_banner"
+                        )
+                        AdMobNativeSponsoredCard(
+                            visibilityContext = AdVisibilityContext(AdScreenLocation.REPORTS_NATIVE_SPONSORED),
+                            adManager = manager,
+                            testTagName = "indep_native"
+                        )
+                    }
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(1, manager.bannerRequestCount)
+        assertEquals(1, manager.nativeRequestCount)
+
+        // Rapid manual recovery / ON_RESUME signals while both are LOADING must NOT duplicate in-flight requests
+        repeat(3) {
+            manager.updateStateForTesting { it.copy(recoveryEpoch = it.recoveryEpoch + 1) }
+            composeTestRule.runOnUiThread {
+                lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+                lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+            }
+            composeTestRule.waitForIdle()
+        }
+        assertEquals(1, manager.bannerRequestCount)
+        assertEquals(1, manager.nativeRequestCount)
+
+        // Banner succeeds immediately; Native gets NO_FILL
+        composeTestRule.runOnUiThread {
+            manager.fireBannerLoaded()
+            manager.fireNativeFailed(AdRequest.ERROR_CODE_NO_FILL, "Initial native NO_FILL")
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("indep_banner_creative").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("indep_native").assertDoesNotExist()
+
+        // Delayed GMA adapter initialization finishes (0 -> 1 ready):
+        // ONLY the failed Native placement recovers immediately; loaded Banner stays untouched (still 1 request!)
+        manager.markReady(readyAdapters = 1, totalAdapters = 1)
+        composeTestRule.waitForIdle()
+        assertEquals(1, manager.bannerRequestCount)
+        assertEquals(2, manager.nativeRequestCount)
+
+        // Confirm second ON_RESUME while Native #2 is actively LOADING does NOT send a 3rd duplicate request
+        composeTestRule.runOnUiThread {
+            lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+            lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(2, manager.nativeRequestCount)
+
+        composeTestRule.runOnUiThread {
+            manager.fireNativeLoaded(FakeNativeAd("Adapter Warmup Native Ad"))
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("indep_native").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("indep_banner_creative").assertIsDisplayed()
+    }
+
+    @Test
+    fun scenario23_secondDayForegroundReturnWithGameModeAndSliderActiveRecoversAfterOfflineAndConsentError() {
+        // Part A: MainActivity startup retry cap & immediate ConsentManager recovery when connectivity returns
+        assertEquals(15_000L, ConsentManager.computeInitBackoffMs(1))
+        assertEquals(30_000L, ConsentManager.computeInitBackoffMs(2))
+        assertEquals(60_000L, ConsentManager.computeInitBackoffMs(3))
+        ConsentManager.onNetworkRecovered()
+        assertEquals(0L, ConsentManager.remainingConsentRetryBackoffMs())
+        assertEquals(0L, ConsentManager.remainingInitRetryBackoffMs())
+
+        // Part B: Game Mode + Gaming Slider active, offline during background/game, Day-2 resume recovers Banner & Native
+        val viewModel = GameBoostViewModel(app)
+        val manager = FakeDay2AdManager(initialReady = true)
+        val lifecycleOwner = FakeLifecycleOwner(Lifecycle.State.RESUMED)
+        val overlayController = startStandbyOverlay()
+        val overlayService = overlayController.get()
+
+        try {
+            composeTestRule.setContent {
+                val autopilot by viewModel.autopilotState.collectAsState()
+                val isBenchmarking by viewModel.isBenchmarking.collectAsState()
+                val isServiceRunning by GamingOverlayService.isServiceRunning.collectAsState()
+                val isSidebarExpanded by GamingOverlayService.isSidebarExpanded.collectAsState()
+                val isSessionOwned by GamingOverlayService.isSessionOwnedOverlay.collectAsState()
+                val isOverlaySuppressed = MainActivity.isSystemOverlaySuppressingAds(
+                    isServiceRunning = isServiceRunning,
+                    isSidebarExpanded = isSidebarExpanded,
+                    isSessionOwnedOverlay = isSessionOwned,
+                    isAppInForeground = manager.adState.value.isAppInForeground
+                )
+                GameBoostTheme {
+                    CompositionLocalProvider(
+                        LocalLifecycleOwner provides lifecycleOwner,
+                        LocalAdOverlaySuppressed provides isOverlaySuppressed
+                    ) {
+                        Column {
+                            AdMobAdaptiveBannerSlot(
+                                visibilityContext = AdVisibilityContext(
+                                    location = AdScreenLocation.HOME_DASHBOARD,
+                                    isGamingSessionActive = isBenchmarking || autopilot.isSessionActive,
+                                    isAutopilotSessionActive = autopilot.isSessionActive,
+                                    isBenchmarking = isBenchmarking,
+                                    isOverlayOpen = isSidebarExpanded
+                                ),
+                                adManager = manager,
+                                testTagName = "day2_slider_banner"
+                            )
+                            AdMobNativeSponsoredCard(
+                                visibilityContext = AdVisibilityContext(
+                                    location = AdScreenLocation.REPORTS_NATIVE_SPONSORED,
+                                    isGamingSessionActive = isBenchmarking || autopilot.isSessionActive,
+                                    isAutopilotSessionActive = autopilot.isSessionActive,
+                                    isBenchmarking = isBenchmarking,
+                                    isOverlayOpen = isSidebarExpanded
+                                ),
+                                adManager = manager,
+                                testTagName = "day2_slider_native"
+                            )
+                        }
+                    }
+                }
+            }
+
+            composeTestRule.waitForIdle()
+            assertTrue(
+                viewModel.startGamingSessionNoHud(
+                    context = app,
+                    selectedProfile = null,
+                    selectedGameTitle = "BGMI",
+                    profileType = ProfileType.SMOOTHNESS_FOCUS,
+                    allowWithoutGameLaunch = true
+                )
+            )
+            composeTestRule.runOnUiThread { overlayService.expandSidebarForTesting() }
+            composeTestRule.waitForIdle()
+
+            // First requests fail with NO_FILL while Game Mode + Slider are ON inside ZeroX Boost
+            composeTestRule.runOnUiThread {
+                manager.fireBannerFailed(AdRequest.ERROR_CODE_NO_FILL, "Day 1 end NO_FILL")
+                manager.fireNativeFailed(AdRequest.ERROR_CODE_NO_FILL, "Day 1 end Native NO_FILL")
+            }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("day2_slider_banner_standby").assertIsDisplayed()
+
+            // User leaves to external game overnight (another app in foreground -> zero ads drawn over game)
+            composeTestRule.runOnUiThread {
+                GamingOverlayService.setAppForeground(false)
+                manager.setAppForeground(inForeground = false, anotherAppInForeground = true)
+                lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+                lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+                ShadowSystemClock.advanceBy(Duration.ofHours(12))
+            }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("day2_slider_banner").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("day2_slider_native").assertDoesNotExist()
+
+            // Reopen ZeroX Boost on Day 2 with Game Mode + Gaming Slider STILL ON -> recovers automatically!
+            composeTestRule.runOnUiThread {
+                GamingOverlayService.setAppForeground(true)
+                manager.setAppForeground(inForeground = true, anotherAppInForeground = false)
+                lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+                lifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+            }
+            composeTestRule.waitForIdle()
+            assertEquals(2, manager.bannerRequestCount)
+            assertEquals(2, manager.nativeRequestCount)
+
+            composeTestRule.runOnUiThread {
+                manager.fireBannerLoaded()
+                manager.fireNativeLoaded(FakeNativeAd("Day 2 Recovered Ad"))
+            }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("day2_slider_banner_creative").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("day2_slider_native").assertIsDisplayed()
+
+            viewModel.stopAutopilotSession(app)
+            viewModel.stopBenchmarkSession(app)
+        } finally {
+            overlayController.destroy()
+        }
+    }
 }
